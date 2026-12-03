@@ -149,6 +149,21 @@ public:
         }
     }
 
+    DeviceConnectionResult requestDeviceTargets(
+        DeviceTargetCatalogMode, IDeviceConnectionControl::TargetsCompletion completion) override
+    {
+        if (!completion) return {DeviceConnectionError::InvalidArgument, "Completion is required."};
+        std::vector<FramegrabberSystem::BoardInfo> boards;
+        {
+            std::lock_guard<std::mutex> lock(_discoveredBoardsMutex);
+            boards = _discoveredBoards;
+        }
+        try {
+            completion(FramegrabberSourceController::catalogTargets(boards));
+        } catch (...) {}
+        return {};
+    }
+
     std::unique_ptr<IDevicePluginSession> createSession(
         const QVariantMap& sessionOptions, QString* errorMessage) override
     {

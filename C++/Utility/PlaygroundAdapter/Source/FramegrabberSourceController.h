@@ -193,6 +193,11 @@ private:
     [[nodiscard]] DeviceConnectionState connectionState() const;
     /** @brief Copies the cached board catalog as targets without SDK waits. */
     [[nodiscard]] DeviceConnectionTargets connectionTargets() const;
+public:
+    /** @brief Copies one discovered board list as the typed target catalog. */
+    [[nodiscard]] static DeviceConnectionTargets catalogTargets(
+        const std::vector<FramegrabberSystem::BoardInfo>& boards);
+private:
     /** @brief Admits one module or lifecycle control through the shared gate and worker. */
     ApiResult<void> admitControl(const QString& name, QJsonObject arguments,
                                  std::function<void(const ApiProgress&)> progress,

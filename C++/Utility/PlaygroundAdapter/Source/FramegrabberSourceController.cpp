@@ -1493,26 +1493,30 @@ DeviceConnectionCapabilities FramegrabberSourceController::connectionCapabilitie
     return capabilities;
 }
 
-DeviceConnectionTargets FramegrabberSourceController::connectionTargets() const
+DeviceConnectionTargets FramegrabberSourceController::catalogTargets(
+    const std::vector<FramegrabberSystem::BoardInfo>& boards)
 {
     DeviceConnectionTargets targets;
+    for (const auto& board : boards)
+    {
+        DeviceConnectionTarget target;
+        target.targetId = board.displayName();
+        target.displayName = board.displayName();
+        target.kind = DeviceConnectionTargetKind::Interface;
+        target.interfaceInfo = interfaceInfo(board.hardware);
+        targets.targets.push_back(std::move(target));
+    }
+    return targets;
+}
+
+DeviceConnectionTargets FramegrabberSourceController::connectionTargets() const
+{
     if (!_sessionAvailable.load(std::memory_order_acquire)) {
+        DeviceConnectionTargets targets;
         targets.result = {DeviceConnectionError::Unavailable, "The frame grabber session has ended."};
         return targets;
     }
-    if (_backend.boards)
-    {
-        for (const auto& board : _backend.boards())
-        {
-            DeviceConnectionTarget target;
-            target.targetId = board.displayName();
-            target.displayName = board.displayName();
-            target.kind = DeviceConnectionTargetKind::Interface;
-            target.interfaceInfo = interfaceInfo(board.hardware);
-            targets.targets.push_back(std::move(target));
-        }
-    }
-    return targets;
+    return catalogTargets(_backend.boards ? _backend.boards() : std::vector<FramegrabberSystem::BoardInfo>{});
 }
 
 DeviceConnectionResult FramegrabberSourceController::requestConnectionTargets(TargetsCompletion completion)
