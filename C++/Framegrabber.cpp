@@ -1762,7 +1762,6 @@ bool Framegrabber::loadConfigurationUnlocked(const std::string& path)
         else
         {
             load = loadConfigWithConfirmation(_handle, path.c_str());
-            result = load.detailCode;
             loadAttempted = true;
             if (load.confirmed)
             {
