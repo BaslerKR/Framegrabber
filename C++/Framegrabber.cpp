@@ -5,6 +5,7 @@
 
 #include "FramegrabberAcquisitionState.h"
 #include "FramegrabberCameraGeometry.h"
+#include "FramegrabberConfigLoad.h"
 #include "FramegrabberImageLayout.h"
 #include "FramegrabberOwnedBufferPool.h"
 #include "FramegrabberSystem.h"
@@ -44,6 +45,22 @@ std::optional<std::int64_t> integerParameter(const Framegrabber::ParameterValue&
             return std::nullopt;
         },
         value);
+}
+
+// Runs one Fg_loadConfig and confirms the effect at this call boundary by
+// sampling the calling thread's NULL last-error channel immediately after
+// the call. On SDK 5.11.10 the channel is thread-local, sticky across
+// successful save/get/set calls, and cleared by a fresh Fg_Init, so the
+// init-preceded fallback and rollback paths sample from a clean baseline
+// while a same-applet load carrying a stale channel value stays
+// unconfirmed, never a successful apply. Returns the detail code to
+// report (FG_OK when confirmed).
+int loadConfigWithConfirmation(Fg_Struct* handle, const char* path, bool& confirmed)
+{
+    const int result = Fg_loadConfig(handle, path);
+    const int lastError = Fg_getLastErrorNumber(nullptr);
+    confirmed = FramegrabberDetail::configLoadConfirmed(result, lastError);
+    return FramegrabberDetail::configLoadErrorDetail(result, lastError);
 }
 
 template<typename Callback>
@@ -1118,8 +1135,9 @@ bool Framegrabber::loadAppletConfiguration(const std::string& appletPath,
             restorePreviousApplet(previous);
             return false;
         }
-        const int result = Fg_loadConfig(handle, configurationPath.c_str());
-        if (result != FG_OK)
+        bool confirmed = false;
+        const int result = loadConfigWithConfirmation(handle, configurationPath.c_str(), confirmed);
+        if (!confirmed)
         {
             setLastSdkError("Failed to load configuration '" + configurationPath + "'", result);
             Fg_FreeGrabber(handle);
@@ -1249,14 +1267,18 @@ void Framegrabber::restorePreviousApplet(const PreviousApplet& previous)
         return;
     }
     Fg_Struct* handle = initializeBoard(board, previous.appletPath);
+    bool configurationConfirmed = previous.configurationPath.empty();
     if (!handle)
     {
         releaseResourceClaim();
     }
     else if (!previous.configurationPath.empty())
     {
-        const int result = Fg_loadConfig(handle, previous.configurationPath.c_str());
-        if (result != FG_OK)
+        bool confirmed = false;
+        const int result =
+            loadConfigWithConfirmation(handle, previous.configurationPath.c_str(), confirmed);
+        configurationConfirmed = confirmed;
+        if (!confirmed)
         {
             log("Failed to restore configuration '" + previous.configurationPath + "': "
                     + safeString(Fg_getErrorDescription(nullptr, result)),
@@ -1265,7 +1287,10 @@ void Framegrabber::restorePreviousApplet(const PreviousApplet& previous)
     }
     if (handle)
     {
-        adoptBoard(handle, board, previous.appletPath, previous.configurationPath);
+        // Only a confirmed reinstall re-establishes the previous association;
+        // an unverified rollback reopens the applet without assigning it.
+        adoptBoard(handle, board, previous.appletPath,
+                   configurationConfirmed ? previous.configurationPath : std::string{});
     }
     std::lock_guard<std::mutex> lock(_stateMutex);
     _lastError = requestError;
@@ -1703,6 +1728,7 @@ bool Framegrabber::loadConfigurationUnlocked(const std::string& path)
     }
 
     int result = FG_NOT_INIT;
+    bool confirmed = false;
     {
         std::lock_guard<std::mutex> lock(_stateMutex);
         if (!_handle)
@@ -1715,15 +1741,15 @@ bool Framegrabber::loadConfigurationUnlocked(const std::string& path)
         }
         else
         {
-            result = Fg_loadConfig(_handle, path.c_str());
-            if (result == FG_OK)
+            result = loadConfigWithConfirmation(_handle, path.c_str(), confirmed);
+            if (confirmed)
             {
                 _configurationPath = path;
             }
         }
     }
     clearAppletFeatureModels();
-    if (result != FG_OK)
+    if (!confirmed)
     {
         setLastSdkError("Failed to load configuration '" + path + "'", result);
         return false;

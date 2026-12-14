@@ -359,7 +359,9 @@ public:
      * @param appletPath Empty to let the SDK initialize from the MCF (Fg_InitConfig), or an
      *        applet that replaces the MCF's applet reference (Fg_Init + Fg_loadConfig).
      * @note When the MCF references the applet that is already loaded, only Fg_loadConfig
-     *       runs, so the CXP control board is kept.
+     *       runs, so the CXP control board is kept. Every Fg_loadConfig site confirms
+     *       only on FG_OK plus a clean immediately sampled NULL last-error channel, so
+     *       a split result never establishes the configuration association.
      */
     bool loadAppletConfiguration(const std::string& appletPath,
                                  const std::string& configurationPath,

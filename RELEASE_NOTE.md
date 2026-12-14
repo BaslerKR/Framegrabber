@@ -1,5 +1,7 @@
 ## Unreleased
 
+- Confirm every `Fg_loadConfig` apply (same-applet, init fallback, rollback reinstall) by requiring `FG_OK` plus a clean immediately sampled NULL last-error channel, so a split result that the SDK records as a fault (SDK 5.11.10 `FG_INVALID_CONFIGFILE`) fails instead of establishing the configuration association; an unverified rollback reopens the previous applet without assigning its configuration. The hardware smoke MCF branch now asserts a differing saved value with a verified pre-load reset and direct-write restoration.
+
 - Ship the contract-2 full-panel QML (`ui/DevicePanel.qml`) composed from the Host `Playground.DevicePanel` Hierarchical panel: Board/DMA inventory selection, lifecycle glyphs, declared `framegrabber.*` actions and the counter status bar over the Host `devicePanel` bridge. Prompts, faults, failures and active operations stay in the Host safety frame; the native panel remains the fallback. The loaded applet and MCF values are not exposed by the bridge, so no configuration values are invented in package QML.
 
 - Implement `IDeviceRuntime::requestDeviceTargets` from the retained board discovery, so reading the board catalog no longer creates a frame grabber session. Requires Core with the session-free catalog read in `IDeviceRuntime/8.0`.

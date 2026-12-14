@@ -491,10 +491,110 @@ int main()
     {
         const auto configuration = std::filesystem::temp_directory_path()
             / "playground-framegrabber-hardware-smoke.mcf";
+        const auto restoreConfiguration = std::filesystem::temp_directory_path()
+            / "playground-framegrabber-hardware-smoke-restore.mcf";
         std::error_code error;
         std::filesystem::remove(configuration, error);
-        if (!board->saveConfiguration(configuration.string())
-            || !board->loadConfiguration(configuration.string())) return 31;
+        std::filesystem::remove(restoreConfiguration, error);
+        // Differing-values effect check: save an alternate FG_HEIGHT, write
+        // the original back directly, reload, and require the exact saved
+        // value. SDKs whose Fg_loadConfig reports success without applying
+        // fail here by design (exit 32); the original value is rewritten
+        // directly and verified before every return from this branch.
+        const auto heightValue = [](const Framegrabber::ParameterValue& value,
+                                    const std::int64_t number) -> Framegrabber::ParameterValue {
+            if (std::holds_alternative<std::int32_t>(value))
+                return Framegrabber::ParameterValue{static_cast<std::int32_t>(number)};
+            if (std::holds_alternative<std::uint32_t>(value))
+                return Framegrabber::ParameterValue{static_cast<std::uint32_t>(number)};
+            if (std::holds_alternative<std::uint64_t>(value))
+                return Framegrabber::ParameterValue{static_cast<std::uint64_t>(number)};
+            return Framegrabber::ParameterValue{number};
+        };
+        const auto heightNumber = [](const Framegrabber::ParameterValue& value) -> std::int64_t {
+            if (std::holds_alternative<std::int32_t>(value))
+                return std::get<std::int32_t>(value);
+            if (std::holds_alternative<std::uint32_t>(value))
+                return static_cast<std::int64_t>(std::get<std::uint32_t>(value));
+            if (std::holds_alternative<std::uint64_t>(value))
+                return static_cast<std::int64_t>(std::get<std::uint64_t>(value));
+            if (std::holds_alternative<std::int64_t>(value))
+                return std::get<std::int64_t>(value);
+            return -1;
+        };
+        Framegrabber::ParameterValue originalHeight = std::int64_t{0};
+        if (!board->getAppletParameter("FG_HEIGHT", 0, originalHeight)) return 31;
+        const std::int64_t original = heightNumber(originalHeight);
+        // Supported pair for this test applet: 1024 -> 1036 is proven
+        // writable on the attached board; other originals step by the same
+        // increment. heightNumber yields a value only for the integral SDK
+        // types, and the set/readback checks below reject anything the SDK
+        // rounds or refuses, so the oracle stays exact.
+        const std::int64_t alternate = original == 1024 ? 1036 : original + 12;
+        const bool oracleValid = original > 0 && alternate != original;
+        const auto restoreOriginal = [&]() {
+            Framegrabber::ParameterValue now = std::int64_t{0};
+            return board->setAppletParameter("FG_HEIGHT", 0, originalHeight, false, true)
+                && board->getAppletParameter("FG_HEIGHT", 0, now)
+                && heightNumber(now) == original;
+        };
+        int outcome = 0;
+        if (!oracleValid || !board->saveConfiguration(restoreConfiguration.string()))
+        {
+            outcome = 31;
+        }
+        else if (!board->setAppletParameter("FG_HEIGHT", 0,
+                                            heightValue(originalHeight, alternate), false, true))
+        {
+            outcome = 31;
+        }
+        else
+        {
+            Framegrabber::ParameterValue afterSet = std::int64_t{0};
+            if (!board->getAppletParameter("FG_HEIGHT", 0, afterSet)
+                || heightNumber(afterSet) != alternate
+                || !board->saveConfiguration(configuration.string()))
+            {
+                outcome = 31;
+            }
+            else
+            {
+                // The oracle needs a real transition: the board must be
+                // verifiably back at the original value before the load.
+                Framegrabber::ParameterValue resetNow = std::int64_t{0};
+                const bool reset =
+                    board->setAppletParameter("FG_HEIGHT", 0, originalHeight, false, true)
+                    && board->getAppletParameter("FG_HEIGHT", 0, resetNow)
+                    && heightNumber(resetNow) == original;
+                if (!reset)
+                {
+                    std::cout << "Failed to reset FG_HEIGHT to the original value before load.\n";
+                    outcome = 31;
+                }
+                else
+                {
+                    const bool loaded = board->loadConfiguration(configuration.string());
+                    Framegrabber::ParameterValue afterLoad = std::int64_t{0};
+                    const bool read = board->getAppletParameter("FG_HEIGHT", 0, afterLoad);
+                    if (!loaded || !read || heightNumber(afterLoad) != alternate)
+                    {
+                        std::cout << "MCF load effect mismatch: FG_HEIGHT expected " << alternate
+                                  << " after loading the saved configuration.\n";
+                        outcome = 32;
+                    }
+                }
+            }
+        }
+        if (!restoreOriginal())
+        {
+            // Both outcomes stay visible: the primary code in the log line,
+            // the restore failure as the distinct return code.
+            std::cout << "Failed to restore FG_HEIGHT after the MCF branch (primary outcome "
+                      << outcome << ").\n";
+            outcome = 33;
+        }
+        std::filesystem::remove(restoreConfiguration, error);
+        if (outcome != 0) return outcome;
         std::filesystem::remove(configuration, error);
     }
     else
