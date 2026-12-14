@@ -538,9 +538,17 @@ int main()
         scratch.files = {configuration, configurationMfs};
         // Differing-values effect check: save an alternate FG_HEIGHT, write
         // the original back directly, reload, and require the exact saved
-        // value. SDKs whose Fg_loadConfig reports success without applying
-        // fail here by design (exit 32); the original value is rewritten
-        // directly and verified before every return from this branch.
+        // value. A confirmed load that reports success without applying the
+        // saved value fails with exit 67. A load refused or left unconfirmed
+        // fails with exit 68 and logs the board's last error, while a readback
+        // failure after a confirmed load fails with exit 69. The original
+        // value is rewritten directly and verified before every return from
+        // this branch; an unverified restore returns 70 with the primary
+        // outcome logged.
+        constexpr int kFalseSuccess = 67;
+        constexpr int kLoadRefused = 68;
+        constexpr int kReadbackFailed = 69;
+        constexpr int kRestoreFailed = 70;
         const auto heightValue = [](const Framegrabber::ParameterValue& value,
                                     const std::int64_t number) -> Framegrabber::ParameterValue {
             if (std::holds_alternative<std::int32_t>(value))
@@ -611,16 +619,26 @@ int main()
                     std::cout << "Failed to reset FG_HEIGHT to the original value before load.\n";
                     outcome = 31;
                 }
+                else if (!board->loadConfiguration(configuration.string()))
+                {
+                    const auto error = board->lastError();
+                    std::cout << "MCF load was not confirmed (SDK error " << error.code << ": "
+                              << error.message << "); FG_HEIGHT expected " << alternate << ".\n";
+                    outcome = kLoadRefused;
+                }
                 else
                 {
-                    const bool loaded = board->loadConfiguration(configuration.string());
                     Framegrabber::ParameterValue afterLoad = std::int64_t{0};
-                    const bool read = board->getAppletParameter("FG_HEIGHT", 0, afterLoad);
-                    if (!loaded || !read || heightNumber(afterLoad) != alternate)
+                    if (!board->getAppletParameter("FG_HEIGHT", 0, afterLoad))
                     {
-                        std::cout << "MCF load effect mismatch: FG_HEIGHT expected " << alternate
-                                  << " after loading the saved configuration.\n";
-                        outcome = 32;
+                        std::cout << "Failed to read FG_HEIGHT after loading the saved configuration.\n";
+                        outcome = kReadbackFailed;
+                    }
+                    else if (heightNumber(afterLoad) != alternate)
+                    {
+                        std::cout << "MCF load reported success but did not apply: FG_HEIGHT expected "
+                                  << alternate << ", got " << heightNumber(afterLoad) << ".\n";
+                        outcome = kFalseSuccess;
                     }
                 }
             }
@@ -631,7 +649,7 @@ int main()
             // the restore failure as the distinct return code.
             std::cout << "Failed to restore FG_HEIGHT after the MCF branch (primary outcome "
                       << outcome << ").\n";
-            outcome = 33;
+            outcome = kRestoreFailed;
         }
         if (outcome != 0) return outcome;
     }

@@ -360,8 +360,11 @@ public:
      *        applet that replaces the MCF's applet reference (Fg_Init + Fg_loadConfig).
      * @note When the MCF references the applet that is already loaded, only Fg_loadConfig
      *       runs, so the CXP control board is kept. Every Fg_loadConfig site confirms
-     *       only on FG_OK plus a clean immediately sampled NULL last-error channel, so
-     *       a split result never establishes the configuration association.
+     *       only on FG_OK plus a clean NULL last-error channel sampled immediately before
+     *       and after the call, so a split result never establishes the configuration
+     *       association and a channel value already present before the call stays
+     *       unconfirmed with a separate diagnostic. The different-applet Fg_InitConfig
+     *       path relies on its returned handle.
      */
     bool loadAppletConfiguration(const std::string& appletPath,
                                  const std::string& configurationPath,
