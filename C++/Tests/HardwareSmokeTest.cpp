@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <iostream>
 #include <mutex>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -489,13 +490,52 @@ int main()
 
     if (sdkVersionAtLeast(Fg_getSWVersion(), 5, 11, 9))
     {
-        const auto configuration = std::filesystem::temp_directory_path()
-            / "playground-framegrabber-hardware-smoke.mcf";
-        const auto restoreConfiguration = std::filesystem::temp_directory_path()
-            / "playground-framegrabber-hardware-smoke-restore.mcf";
-        std::error_code error;
-        std::filesystem::remove(configuration, error);
-        std::filesystem::remove(restoreConfiguration, error);
+        // Exclusive scratch directory for this invocation only: never reuse
+        // or delete fixed temp filenames. The guard removes only the
+        // MCF/MFS files generated below, on every exit path.
+        struct ScratchDirectory
+        {
+            std::filesystem::path directory;
+            std::vector<std::filesystem::path> files;
+
+            ~ScratchDirectory()
+            {
+                std::error_code ignored;
+                for (const auto& file : files)
+                    std::filesystem::remove(file, ignored);
+                if (!directory.empty())
+                    std::filesystem::remove(directory, ignored);
+            }
+        };
+        const auto secureScratchDirectory = []() {
+            std::error_code error;
+            const auto base = std::filesystem::temp_directory_path(error);
+            if (error) return std::filesystem::path{};
+            std::random_device random;
+            for (int attempt = 0; attempt < 100; ++attempt)
+            {
+                const auto stamp =
+                    std::chrono::steady_clock::now().time_since_epoch().count();
+                const auto candidate = base
+                    / ("playground-framegrabber-hardware-smoke-" + std::to_string(stamp) + "-"
+                       + std::to_string(random()) + "-" + std::to_string(attempt));
+                std::error_code createError;
+                if (std::filesystem::create_directory(candidate, createError))
+                    return candidate;
+            }
+            return std::filesystem::path{};
+        };
+        ScratchDirectory scratch;
+        scratch.directory = secureScratchDirectory();
+        if (scratch.directory.empty())
+        {
+            std::cout << "Failed to create a unique scratch directory for the MCF branch.\n";
+            return 31;
+        }
+        const auto configuration = scratch.directory / "configuration.mcf";
+        auto configurationMfs = configuration;
+        configurationMfs.replace_extension(".mfs");
+        scratch.files = {configuration, configurationMfs};
         // Differing-values effect check: save an alternate FG_HEIGHT, write
         // the original back directly, reload, and require the exact saved
         // value. SDKs whose Fg_loadConfig reports success without applying
@@ -539,7 +579,7 @@ int main()
                 && heightNumber(now) == original;
         };
         int outcome = 0;
-        if (!oracleValid || !board->saveConfiguration(restoreConfiguration.string()))
+        if (!oracleValid)
         {
             outcome = 31;
         }
@@ -593,9 +633,7 @@ int main()
                       << outcome << ").\n";
             outcome = 33;
         }
-        std::filesystem::remove(restoreConfiguration, error);
         if (outcome != 0) return outcome;
-        std::filesystem::remove(configuration, error);
     }
     else
     {
