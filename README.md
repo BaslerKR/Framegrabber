@@ -29,7 +29,7 @@ add_subdirectory(path/to/Framegrabber/C++ Framegrabber-build)
 target_link_libraries(consumer PRIVATE Framegrabber::Framegrabber)
 ```
 
-The module ships no Qt widget target. Enable `FRAMEGRABBER_BUILD_PLAYGROUND_PLUGIN` to build the widget-free device plugin; the host's common device panel is its only session UI.
+The module ships no Qt widget target. Enable `FRAMEGRABBER_BUILD_PLAYGROUND_PLUGIN` to build the widget-free device plugin; the host's common device panel is its only session UI. The package ships contract-2 full-panel QML (`Utility/PlaygroundAdapter/Package/Payload/ui/DevicePanel.qml`) composed from the Host `Playground.DevicePanel` Hierarchical panel over the `devicePanel` bridge; the native panel remains the Host fallback, and the loaded applet/MCF values stay behind the `framegrabber.state` observe tool because the bridge does not expose them.
 
 The optional Playground adapter is disabled by default. Enable `FRAMEGRABBER_BUILD_PLAYGROUND_ADAPTER` only when the neutral GraphicsEngine contract target is available. Consumers that want owned frames include `Utility/PlaygroundAdapter/FramegrabberGraphicsFrameStream.h` and link `Framegrabber::PlaygroundAdapter`; pixel-format conversion stays in `FramegrabberGraphicsFrameAdapter`. The stream publishes one single-image GraphicsFrame for each accepted DMA image, using the DMA index as the source index. It does not assemble frames across DMA channels; the consumer owns multi-source presentation.
 

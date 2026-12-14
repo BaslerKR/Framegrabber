@@ -1,5 +1,7 @@
 ## Unreleased
 
+- Ship the contract-2 full-panel QML (`ui/DevicePanel.qml`) composed from the Host `Playground.DevicePanel` Hierarchical panel: Board/DMA inventory selection, lifecycle glyphs, declared `framegrabber.*` actions and the counter status bar over the Host `devicePanel` bridge. Prompts, faults, failures and active operations stay in the Host safety frame; the native panel remains the fallback. The loaded applet and MCF values are not exposed by the bridge, so no configuration values are invented in package QML.
+
 - Implement `IDeviceRuntime::requestDeviceTargets` from the retained board discovery, so reading the board catalog no longer creates a frame grabber session. Requires Core with the session-free catalog read in `IDeviceRuntime/8.0`.
 
 - Stop rejecting DMA frames for validation reasons: a short, partial-row, oversized, padded, unreadable-length, odd-width or unknown-format transfer is fitted into a valid GraphicsEngine image (nearest format by bit depth, otherwise raw bytes as Mono8; zero-filled where bytes are missing; rows copied into a valid stride) and published, with each fit counted in a fixed-capacity per-frame anomaly record, `ChannelStatistics::anomalies` and rate-limited logging. Only a transfer with zero bytes is dropped. A Single now ends at once with the refusal reason when its frame is dropped for ClassRefused, Capacity or ClassNotPrepared instead of waiting for its 30 s deadline.
