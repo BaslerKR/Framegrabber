@@ -622,19 +622,8 @@ void FramegrabberSourceController::subscribeObservations(Listener listener)
 
 void FramegrabberSourceController::publishPanelObservation()
 {
-    const bool opened = _sessionAvailable.load(std::memory_order_acquire)
-        && _backend.isOpened && _backend.isOpened();
-    const std::string connection = opened ? connectionId().toStdString() : std::string{};
-    if (!opened || connection.empty())
-    {
-        clearPanelObservation();
-        return;
-    }
-    const std::string appletPath = _backend.appletPath ? _backend.appletPath() : std::string{};
-    const std::string appletName = _backend.loadedAppletName
-        ? _backend.loadedAppletName() : std::string{};
-    const std::string configurationPath = _backend.configurationPath
-        ? _backend.configurationPath() : std::string{};
+    // Capture tracking state and generation BEFORE reading any backend getter so
+    // any concurrent connect/load/write/disconnect invalidates this build.
     bool dirty = false;
     bool baselineUnknown = false;
     std::uint64_t generation = 0;
@@ -644,6 +633,19 @@ void FramegrabberSourceController::publishPanelObservation()
         baselineUnknown = _configurationBaselineUnknown;
         generation = _panelObservationGeneration;
     }
+    const bool opened = _sessionAvailable.load(std::memory_order_acquire)
+        && _backend.isOpened && _backend.isOpened();
+    const std::string connection = opened ? connectionId().toStdString() : std::string{};
+    if (!opened || connection.empty())
+    {
+        clearPanelObservation(generation);
+        return;
+    }
+    const std::string appletPath = _backend.appletPath ? _backend.appletPath() : std::string{};
+    const std::string appletName = _backend.loadedAppletName
+        ? _backend.loadedAppletName() : std::string{};
+    const std::string configurationPath = _backend.configurationPath
+        ? _backend.configurationPath() : std::string{};
 
     DeviceObservationEntry applet;
     applet.id = "applet";
@@ -739,12 +741,14 @@ void FramegrabberSourceController::publishPanelObservation()
     }
 }
 
-void FramegrabberSourceController::clearPanelObservation()
+void FramegrabberSourceController::clearPanelObservation(
+    const std::optional<std::uint64_t> expectedGeneration)
 {
     Listener listener;
     DeviceObservationSnapshot cleared;
     {
         std::lock_guard<std::mutex> lock(_panelObservationMutex);
+        if (expectedGeneration && _panelObservationGeneration != *expectedGeneration) return;
         ++_panelObservationGeneration;
         if (_panelObservationSequence == 0)
         {

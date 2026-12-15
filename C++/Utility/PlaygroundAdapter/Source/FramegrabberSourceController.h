@@ -239,7 +239,7 @@ private:
     /** @brief Publishes the current Applet/MCF state, or clears it while disconnected. */
     void publishPanelObservation();
     /** @brief Publishes the cleared snapshot once a real snapshot existed. */
-    void clearPanelObservation();
+    void clearPanelObservation(std::optional<std::uint64_t> expectedGeneration = std::nullopt);
     /** @brief Resets the MCF dirty/baseline tracking for a freshly loaded configuration. */
     void resetConfigurationTracking(bool baselineUnknown = false);
     /** @brief Marks the loaded MCF modified after an applied Applet-scope write. */
