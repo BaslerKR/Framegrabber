@@ -1728,6 +1728,26 @@ void FramegrabberControllerTests::publishesAppletAndConfigurationObservationsAnd
     std::uint64_t lastSequence = snapshot->sequence;
     QVERIFY(lastSequence > 0);
 
+    // Subscribe after connect and verify immediate initial replay plus every
+    // pushed state transition arrives in strictly increasing sequence order.
+    std::mutex pushedMutex;
+    std::vector<DeviceObservationSnapshot> pushed;
+    controller.subscribeObservations([&](DeviceObservationSnapshot value) {
+        std::lock_guard<std::mutex> lock(pushedMutex);
+        pushed.push_back(std::move(value));
+    });
+    const auto latestPushed = [&]() -> DeviceObservationSnapshot {
+        std::lock_guard<std::mutex> lock(pushedMutex);
+        return pushed.back();
+    };
+    const auto pushedCount = [&]() -> std::size_t {
+        std::lock_guard<std::mutex> lock(pushedMutex);
+        return pushed.size();
+    };
+    QCOMPARE(pushedCount(), std::size_t(1));
+    QCOMPARE(latestPushed().sequence, lastSequence);
+    QCOMPARE(entryOf(latestPushed(), "configuration")->stateLabel, std::string("Not loaded"));
+
     const auto freshWidth = [&inventory](const char* scope) {
         const auto parameters = inventory();
         const auto* located = findParameter(parameters.parameters, scope, "Width");
@@ -1766,6 +1786,8 @@ void FramegrabberControllerTests::publishesAppletAndConfigurationObservationsAnd
     QCOMPARE(stringOf(*configuration), std::string("synthetic.mcf"));
     QCOMPARE(configuration->stateLabel, std::string("Loaded"));
     QCOMPARE(configuration->tone, DeviceObservationTone::Neutral);
+    QCOMPARE(latestPushed().sequence, snapshot->sequence);
+    QCOMPARE(entryOf(latestPushed(), "configuration")->stateLabel, std::string("Loaded"));
 
     // A rejected Applet-scope write (out of range, never dispatched) keeps it clean.
     const auto appletWidth = freshWidth("Applet:0");
@@ -1805,6 +1827,9 @@ void FramegrabberControllerTests::publishesAppletAndConfigurationObservationsAnd
     QVERIFY(configuration != nullptr);
     QCOMPARE(configuration->stateLabel, std::string("Modified"));
     QCOMPARE(configuration->tone, DeviceObservationTone::Attention);
+    QCOMPARE(latestPushed().sequence, snapshot->sequence);
+    QCOMPARE(entryOf(latestPushed(), "configuration")->stateLabel, std::string("Modified"));
+    QCOMPARE(entryOf(latestPushed(), "configuration")->tone, DeviceObservationTone::Attention);
 
     // A failed save keeps the modified state; a successful save clears it.
     {
@@ -1837,6 +1862,8 @@ void FramegrabberControllerTests::publishesAppletAndConfigurationObservationsAnd
     QVERIFY(configuration != nullptr);
     QCOMPARE(configuration->stateLabel, std::string("Loaded"));
     QCOMPARE(configuration->tone, DeviceObservationTone::Neutral);
+    QCOMPARE(latestPushed().sequence, snapshot->sequence);
+    QCOMPARE(entryOf(latestPushed(), "configuration")->stateLabel, std::string("Loaded"));
 
     // Loading another applet replaces the configuration with Not loaded.
     auto appletLoad = invoke(QStringLiteral("framegrabber.applet-load"),
@@ -1858,6 +1885,8 @@ void FramegrabberControllerTests::publishesAppletAndConfigurationObservationsAnd
     QCOMPARE(configuration->stateLabel, std::string("Not loaded"));
     QVERIFY(snapshot->sequence > lastSequence);
     lastSequence = snapshot->sequence;
+    QCOMPARE(latestPushed().sequence, snapshot->sequence);
+    QCOMPARE(entryOf(latestPushed(), "configuration")->stateLabel, std::string("Not loaded"));
 
     // Disconnect publishes the cleared snapshot at a strictly newer sequence.
     Sink<DeviceConnectionResult> disconnected;
@@ -1870,6 +1899,19 @@ void FramegrabberControllerTests::publishesAppletAndConfigurationObservationsAnd
     QVERIFY(snapshot->connectionId.empty());
     QVERIFY(snapshot->entries.empty());
     QVERIFY(snapshot->sequence > lastSequence);
+    QCOMPARE(latestPushed().sequence, snapshot->sequence);
+    QVERIFY(latestPushed().connectionId.empty());
+    QVERIFY(latestPushed().entries.empty());
+    {
+        std::lock_guard<std::mutex> lock(pushedMutex);
+        QCOMPARE(pushed.size(), std::size_t(6));
+        for (std::size_t index = 0; index < pushed.size(); ++index)
+        {
+            QVERIFY(deviceObservationSnapshotValid(pushed[index]));
+            if (index > 0) QVERIFY(pushed[index].sequence > pushed[index - 1].sequence);
+        }
+    }
+    controller.subscribeObservations({});
 }
 
 void FramegrabberControllerTests::failedConfigurationLoadRollbackPublishesUnknownBaseline()
@@ -1898,6 +1940,17 @@ void FramegrabberControllerTests::failedConfigurationLoadRollbackPublishesUnknow
     QVERIFY2(outcome.error.isEmpty(), qPrintable(outcome.error));
     auto snapshot = controller.observationSnapshot();
     QVERIFY(snapshot.has_value());
+    std::mutex pushedMutex;
+    std::vector<DeviceObservationSnapshot> pushed;
+    controller.subscribeObservations([&](DeviceObservationSnapshot value) {
+        std::lock_guard<std::mutex> lock(pushedMutex);
+        pushed.push_back(std::move(value));
+    });
+    {
+        std::lock_guard<std::mutex> lock(pushedMutex);
+        QCOMPARE(pushed.size(), std::size_t(1));
+        QCOMPARE(pushed.back().sequence, snapshot->sequence);
+    }
     auto load = invoke(QStringLiteral("framegrabber.configuration-load"),
         QJsonObject{{QStringLiteral("configuration"), QStringLiteral("synthetic.mcf")},
                     {QStringLiteral("board"), QStringLiteral("Test Board (SN1)")},
@@ -1941,6 +1994,21 @@ void FramegrabberControllerTests::failedConfigurationLoadRollbackPublishesUnknow
     QVERIFY(!configuration->available);
     QVERIFY(!configuration->value.has_value());
     QVERIFY(configuration->stateLabel.empty());
+    {
+        std::lock_guard<std::mutex> lock(pushedMutex);
+        QCOMPARE(pushed.size(), std::size_t(3));
+        QCOMPARE(pushed.back().sequence, snapshot->sequence);
+        QVERIFY(pushed[1].sequence > pushed[0].sequence);
+        QVERIFY(pushed[2].sequence > pushed[1].sequence);
+        const DeviceObservationEntry* pushedConfig = nullptr;
+        for (const auto& entry : pushed.back().entries)
+            if (entry.id == "configuration") pushedConfig = &entry;
+        QVERIFY(pushedConfig != nullptr);
+        QCOMPARE(pushedConfig->quality, DeviceObservationQuality::Unknown);
+        QVERIFY(!pushedConfig->available);
+        QVERIFY(!pushedConfig->value.has_value());
+    }
+    controller.subscribeObservations({});
 }
 
 QTEST_GUILESS_MAIN(FramegrabberControllerTests)

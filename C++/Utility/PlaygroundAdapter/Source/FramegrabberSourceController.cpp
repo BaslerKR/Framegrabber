@@ -637,10 +637,12 @@ void FramegrabberSourceController::publishPanelObservation()
         ? _backend.configurationPath() : std::string{};
     bool dirty = false;
     bool baselineUnknown = false;
+    std::uint64_t generation = 0;
     {
         std::lock_guard<std::mutex> lock(_panelObservationMutex);
         dirty = _configurationDirty;
         baselineUnknown = _configurationBaselineUnknown;
+        generation = _panelObservationGeneration;
     }
 
     DeviceObservationEntry applet;
@@ -715,6 +717,9 @@ void FramegrabberSourceController::publishPanelObservation()
     DeviceObservationSnapshot committed;
     {
         std::lock_guard<std::mutex> lock(_panelObservationMutex);
+        // Drop this snapshot if configuration tracking changed while reading
+        // backend getters outside the lock; the newer writer publishes instead.
+        if (_panelObservationGeneration != generation) return;
         snapshot.sequence = _panelObservationSequence + 1;
         if (!deviceObservationSnapshotValid(snapshot)) return;
         if (_panelObservationCache
@@ -740,6 +745,7 @@ void FramegrabberSourceController::clearPanelObservation()
     DeviceObservationSnapshot cleared;
     {
         std::lock_guard<std::mutex> lock(_panelObservationMutex);
+        ++_panelObservationGeneration;
         if (_panelObservationSequence == 0)
         {
             _panelObservationCache.reset();
@@ -766,6 +772,7 @@ void FramegrabberSourceController::resetConfigurationTracking(const bool baselin
     std::lock_guard<std::mutex> lock(_panelObservationMutex);
     _configurationDirty = false;
     _configurationBaselineUnknown = baselineUnknown;
+    ++_panelObservationGeneration;
 }
 
 void FramegrabberSourceController::markConfigurationModified()
@@ -777,6 +784,7 @@ void FramegrabberSourceController::markConfigurationModified()
     {
         std::lock_guard<std::mutex> lock(_panelObservationMutex);
         _configurationDirty = true;
+        ++_panelObservationGeneration;
     }
     publishPanelObservation();
 }
@@ -790,6 +798,7 @@ void FramegrabberSourceController::markConfigurationBaselineUnknown()
     {
         std::lock_guard<std::mutex> lock(_panelObservationMutex);
         _configurationBaselineUnknown = true;
+        ++_panelObservationGeneration;
     }
     publishPanelObservation();
 }

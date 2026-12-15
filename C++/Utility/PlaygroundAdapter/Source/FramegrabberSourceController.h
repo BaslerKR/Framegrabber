@@ -310,6 +310,7 @@ private:
     mutable std::mutex _panelObservationMutex;
     std::optional<DeviceObservationSnapshot> _panelObservationCache;
     std::uint64_t _panelObservationSequence = 0;
+    std::uint64_t _panelObservationGeneration = 0;
     IDeviceObservationControl::Listener _panelObservationListener;
     bool _configurationDirty = false;
     bool _configurationBaselineUnknown = false;
