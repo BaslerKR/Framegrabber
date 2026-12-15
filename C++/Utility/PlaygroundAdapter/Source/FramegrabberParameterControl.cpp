@@ -203,6 +203,38 @@ std::optional<double> floatingValue(const Framegrabber::ParameterValue& value)
     return std::nullopt;
 }
 
+/** @brief Project numeric limits reported for an available applet or camera feature. */
+void applyNumericLimits(DeviceParameterDescriptor& result, const Framegrabber::AppletParameterLimits& limits)
+{
+    if (result.kind == Kind::Integer)
+    {
+        const auto minimum = limits.minimum ? signedInteger(*limits.minimum) : std::nullopt;
+        const auto maximum = limits.maximum ? signedInteger(*limits.maximum) : std::nullopt;
+        const auto increment = limits.increment ? signedInteger(*limits.increment) : std::nullopt;
+        // Reported limits are used only when they are mutually consistent.
+        if (!(minimum && maximum && *minimum > *maximum))
+        {
+            result.integerMinimum = minimum;
+            result.integerMaximum = maximum;
+            if (minimum && increment && *increment > 1) result.integerIncrement = increment;
+        }
+    }
+    else
+    {
+        const auto minimum = limits.minimum ? floatingValue(*limits.minimum) : std::nullopt;
+        const auto maximum = limits.maximum ? floatingValue(*limits.maximum) : std::nullopt;
+        const auto increment = limits.increment ? floatingValue(*limits.increment) : std::nullopt;
+        if (minimum && std::isfinite(*minimum)) result.floatMinimum = minimum;
+        if (maximum && std::isfinite(*maximum)) result.floatMaximum = maximum;
+        if (result.floatMinimum && result.floatMaximum && *result.floatMinimum > *result.floatMaximum)
+        {
+            result.floatMinimum.reset();
+            result.floatMaximum.reset();
+        }
+        if (increment && std::isfinite(*increment) && *increment > 0) result.floatIncrement = increment;
+    }
+}
+
 bool parameterPrototypeMatches(const Framegrabber::ParameterValue& prototype, const Kind kind) noexcept
 {
     switch (kind)
@@ -519,33 +551,7 @@ DeviceParameterDescriptor FramegrabberSourceController::observeParameter(
         && _backend.appletParameterLimits)
     {
         const auto limits = _backend.appletParameterLimits(node.parameterId, dmaIndex);
-        if (result.kind == Kind::Integer)
-        {
-            const auto minimum = limits.minimum ? signedInteger(*limits.minimum) : std::nullopt;
-            const auto maximum = limits.maximum ? signedInteger(*limits.maximum) : std::nullopt;
-            const auto increment = limits.increment ? signedInteger(*limits.increment) : std::nullopt;
-            // Reported limits are used only when they are mutually consistent.
-            if (!(minimum && maximum && *minimum > *maximum))
-            {
-                result.integerMinimum = minimum;
-                result.integerMaximum = maximum;
-                if (minimum && increment && *increment > 1) result.integerIncrement = increment;
-            }
-        }
-        else
-        {
-            const auto minimum = limits.minimum ? floatingValue(*limits.minimum) : std::nullopt;
-            const auto maximum = limits.maximum ? floatingValue(*limits.maximum) : std::nullopt;
-            const auto increment = limits.increment ? floatingValue(*limits.increment) : std::nullopt;
-            if (minimum && std::isfinite(*minimum)) result.floatMinimum = minimum;
-            if (maximum && std::isfinite(*maximum)) result.floatMaximum = maximum;
-            if (result.floatMinimum && result.floatMaximum && *result.floatMinimum > *result.floatMaximum)
-            {
-                result.floatMinimum.reset();
-                result.floatMaximum.reset();
-            }
-            if (increment && std::isfinite(*increment) && *increment > 0) result.floatIncrement = increment;
-        }
+        applyNumericLimits(result, limits);
     }
 
     if (result.readable && _backend.getAppletParameter)
@@ -722,32 +728,7 @@ DeviceParameterDescriptor FramegrabberSourceController::observeCameraParameter(
     {
         const auto limits = _backend.cameraFeatureLimits(transport, dmaIndex, declaration.name,
             result.kind == Kind::Float);
-        if (result.kind == Kind::Integer)
-        {
-            const auto minimum = limits.minimum ? signedInteger(*limits.minimum) : std::nullopt;
-            const auto maximum = limits.maximum ? signedInteger(*limits.maximum) : std::nullopt;
-            const auto increment = limits.increment ? signedInteger(*limits.increment) : std::nullopt;
-            if (!(minimum && maximum && *minimum > *maximum))
-            {
-                result.integerMinimum = minimum;
-                result.integerMaximum = maximum;
-                if (minimum && increment && *increment > 1) result.integerIncrement = increment;
-            }
-        }
-        else
-        {
-            const auto minimum = limits.minimum ? floatingValue(*limits.minimum) : std::nullopt;
-            const auto maximum = limits.maximum ? floatingValue(*limits.maximum) : std::nullopt;
-            const auto increment = limits.increment ? floatingValue(*limits.increment) : std::nullopt;
-            if (minimum && std::isfinite(*minimum)) result.floatMinimum = minimum;
-            if (maximum && std::isfinite(*maximum)) result.floatMaximum = maximum;
-            if (result.floatMinimum && result.floatMaximum && *result.floatMinimum > *result.floatMaximum)
-            {
-                result.floatMinimum.reset();
-                result.floatMaximum.reset();
-            }
-            if (increment && std::isfinite(*increment) && *increment > 0) result.floatIncrement = increment;
-        }
+        applyNumericLimits(result, limits);
     }
 
     const std::string key = connection + "/" + result.target.scope + "/" + result.target.name;

@@ -1032,6 +1032,12 @@ void FramegrabberControllerTests::parameterTreeCoversAppletAndCameraScopes()
     QCOMPARE(width.representation, DeviceParameterRepresentation::Number);
     QVERIFY(width.integerMinimum == std::optional<std::int64_t>(1));
     QVERIFY(width.integerMaximum == std::optional<std::int64_t>(65535));
+    QVERIFY(!width.integerIncrement);
+    const auto* appletGain = findParameter(parameters.parameters, "Applet:0", "Gain");
+    QVERIFY(appletGain != nullptr);
+    QVERIFY(appletGain->floatMinimum == 0.0);
+    QVERIFY(appletGain->floatMaximum == 10.0);
+    QVERIFY(appletGain->floatIncrement == 0.5);
     QVERIFY(width.value.has_value());
     QCOMPARE(std::get<std::int64_t>(*width.value), std::int64_t(640));
     const auto* locatedMode = findParameter(parameters.parameters, "Applet:0", "Mode");
@@ -1081,6 +1087,7 @@ void FramegrabberControllerTests::parameterTreeCoversAppletAndCameraScopes()
     QVERIFY(locatedGain != nullptr);
     QVERIFY(locatedGain->readable);
     QVERIFY(!locatedGain->writable);
+    QVERIFY(!locatedGain->floatMinimum && !locatedGain->floatMaximum && !locatedGain->floatIncrement);
 
     {
         std::lock_guard<std::mutex> lock(fake.state.mutex);
