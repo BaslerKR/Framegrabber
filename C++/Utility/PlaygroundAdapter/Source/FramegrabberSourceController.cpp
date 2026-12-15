@@ -111,6 +111,7 @@ std::optional<DeviceImageRejection> imageRejection(const GraphicsImageFailure fa
 // Host-declared lifecycle operations routed through the module's shared control path; not tool names.
 const QLatin1String kDisconnect("lifecycle.disconnect");
 const QLatin1String kSingle("lifecycle.single");
+constexpr char kSessionEnded[] = "The frame grabber session has ended.";
 // Interface label copied into the target/state record; it is not an admission rule.
 const char* const kInterfaceType = "FrameGrabber";
 const char* const kInterfaceReason =
@@ -362,19 +363,11 @@ QStringList appletOptions(const Backend& backend)
     return options;
 }
 
-QString actionGroup()
+/** @brief Only declared actions present their own tool ID on the panel. */
+ToolDescriptor asAction(ToolDescriptor descriptor, const char* icon, int order)
 {
-    return QStringLiteral("framegrabber");
-}
-
-bool isActionName(const QString& name)
-{
-    return name == QLatin1String("framegrabber.applets-refresh")
-        || name == QLatin1String("framegrabber.applet-load")
-        || name == QLatin1String("framegrabber.applet-load-file")
-        || name == QLatin1String("framegrabber.configuration-load")
-        || name == QLatin1String("framegrabber.configuration-save")
-        || name == QLatin1String("framegrabber.cameras-refresh");
+    descriptor.presentation = {descriptor.name, QString::fromLatin1(icon), QStringLiteral("framegrabber"), order};
+    return descriptor;
 }
 
 QString loadPhase(const QString& name)
@@ -1176,14 +1169,16 @@ QJsonObject FramegrabberSourceController::controlState(const bool fromWorker) co
         {"statistics", statistics}};
 }
 
-QList<ToolDescriptor> FramegrabberSourceController::toolDescriptors() const
+namespace
 {
-    const auto empty = schema({}, {});
-    const auto connection = schema({{"connectionId", text()}}, {"connectionId"});
-    const auto state = stateSchema();
-    const QStringList options = appletOptions(_backend);
-    const QJsonObject applet = options.isEmpty() ? text() : enumText(options);
-    QList<ToolDescriptor> result{
+/** @brief Catalog-free definitions shared by direct admission and public discovery. */
+const QList<ToolDescriptor>& toolDeclarations()
+{
+    static const auto empty = schema({}, {});
+    static const auto state = stateSchema();
+    static const auto applets = appletsSchema();
+    static const auto cameras = camerasSchema();
+    static const QList<ToolDescriptor> tools{
         {"framegrabber.state", 1, "Frame grabber state",
             "Observe the loaded board/applet, connection generation, last SDK error and per-DMA acquisition counters.",
             ToolEffect::Observe, ToolEgress::Metadata, true, {}, empty, state},
@@ -1191,65 +1186,66 @@ QList<ToolDescriptor> FramegrabberSourceController::toolDescriptors() const
             ToolEffect::Observe, ToolEgress::Metadata, true, {}, empty, boardsSchema()},
         {"framegrabber.applets", 1, "Loadable applets",
             "Copy the applets the SDK enumerated as loadable (FG_AIS_FILESYSTEM, FG_AF_IS_LOADABLE).",
-            ToolEffect::Observe, ToolEgress::Metadata, true, {}, empty, appletsSchema()},
-        {"framegrabber.applets-refresh", 1, "Enumerate applets",
+            ToolEffect::Observe, ToolEgress::Metadata, true, {}, empty, applets},
+        asAction({"framegrabber.applets-refresh", 1, "Enumerate applets",
             "Re-enumerate loadable applets for a board; refused while an applet is loaded.",
-            ToolEffect::Device, ToolEgress::Metadata, true, {}, schema({{"board", text()}}, {}), appletsSchema()},
-        {"framegrabber.applet-load", 1, "Load applet",
+            ToolEffect::Device, ToolEgress::Metadata, true, {},
+            schema({{"board", text()}}, {}), applets}, "refresh", 10),
+        asAction({"framegrabber.applet-load", 1, "Load applet",
             "Initialize the board with an installed applet selected by an enumerated unique name or path (Fg_Init). An omitted board uses the session's connected board. Replacing a loaded applet requires its connectionId; acquisition must be stopped.",
             ToolEffect::Device, ToolEgress::Metadata, true, {},
-            schema({{"board", text()}, {"applet", applet}, {"connectionId", text()}}, {"applet"}), state},
-        {"framegrabber.applet-load-file", 1, "Load applet file",
+            schema({{"board", text()}, {"applet", text()}, {"connectionId", text()}}, {"applet"}), state},
+            "plug-connected", 20),
+        asAction({"framegrabber.applet-load-file", 1, "Load applet file",
             "Initialize the board with an applet file chosen in the Host file dialog (Fg_Init). The path must exist and end in .hap, .dll or .so. An omitted board uses the session's connected board. Replacing a loaded applet requires its connectionId; acquisition must be stopped.",
             ToolEffect::Device, ToolEgress::Metadata, true, {},
             schema({{"board", text()}, {"connectionId", text()},
                     {"appletFile", hostFileText(QStringLiteral("Applet file"),
                         {QStringLiteral("Applet libraries (*.hap *.dll *.so)"),
                          QStringLiteral("All files (*)")})}},
-                {"appletFile"}), state},
-        {"framegrabber.configuration-load", 1, "Load configuration",
+                {"appletFile"}), state}, "opened-folder", 25),
+        asAction({"framegrabber.configuration-load", 1, "Load configuration",
             "Apply an .mcf file: Fg_InitConfig, or Fg_loadConfig when its applet is loaded. An omitted board uses the session's connected board. An applet argument selects an installed applet that replaces the MCF applet reference.",
             ToolEffect::Device, ToolEgress::Metadata, true, {},
             schema({{"board", text()}, {"configuration", promptText("file-open")},
-                    {"applet", applet}, {"connectionId", text()}},
-                {"configuration"}), state},
-        {"framegrabber.configuration-save", 1, "Save configuration",
+                    {"applet", text()}, {"connectionId", text()}},
+                {"configuration"}), state}, "opened-folder", 30),
+        asAction({"framegrabber.configuration-save", 1, "Save configuration",
             "Write the current applet parameters to an .mcf file (Fg_saveConfig) on the host file system.",
             ToolEffect::Device, ToolEgress::Metadata, true, {},
             schema({{"connectionId", text()}, {"configuration", promptText("file-save")}},
-                {"connectionId", "configuration"}), state},
+                {"connectionId", "configuration"}), state}, "save", 40),
         {"framegrabber.cameras", 1, "CoaXPress cameras", "Copy the cameras found by the last CXP discovery.",
-            ToolEffect::Observe, ToolEgress::Metadata, true, {}, empty, camerasSchema()},
-        {"framegrabber.cameras-refresh", 1, "Rediscover cameras",
+            ToolEffect::Observe, ToolEgress::Metadata, true, {}, empty, cameras},
+        asAction({"framegrabber.cameras-refresh", 1, "Rediscover cameras",
             "Restart CXP discovery and reconnect cameras on the exact connection; topology mismatches are reported.",
-            ToolEffect::Device, ToolEgress::Metadata, true, {}, connection, camerasSchema()}};
-    // Only user actions carry presentation metadata; observation tools stay API-only.
-    for (auto& descriptor : result)
+            ToolEffect::Device, ToolEgress::Metadata, true, {},
+            schema({{"connectionId", text()}}, {"connectionId"}), cameras}, "cameras", 50)};
+    return tools;
+}
+}
+
+QList<ToolDescriptor> FramegrabberSourceController::toolDescriptors() const
+{
+    auto result = toolDeclarations();
+    const auto options = appletOptions(_backend);
+    if (!options.isEmpty())
     {
-        if (!isActionName(descriptor.name)) continue;
-        descriptor.presentation.actionId = descriptor.name;
-        descriptor.presentation.group = actionGroup();
-    }
-    const auto present = [&result](const char* name, const char* icon, const int order) {
+        const auto applet = enumText(options);
         for (auto& descriptor : result)
         {
-            if (descriptor.name != QLatin1String(name)) continue;
-            descriptor.presentation.iconId = QString::fromLatin1(icon);
-            descriptor.presentation.order = order;
+            auto properties = descriptor.inputSchema.value("properties").toObject();
+            if (!properties.contains("applet")) continue;
+            properties.insert("applet", applet);
+            descriptor.inputSchema.insert("properties", properties);
         }
-    };
-    present("framegrabber.applets-refresh", "refresh", 10);
-    present("framegrabber.applet-load", "plug-connected", 20);
-    present("framegrabber.applet-load-file", "opened-folder", 25);
-    present("framegrabber.configuration-load", "opened-folder", 30);
-    present("framegrabber.configuration-save", "save", 40);
-    present("framegrabber.cameras-refresh", "cameras", 50);
+    }
     if (!_sessionAvailable.load(std::memory_order_acquire))
     {
         for (auto& descriptor : result)
         {
             descriptor.available = false;
-            descriptor.unavailableReason = "The frame grabber session has ended.";
+            descriptor.unavailableReason = kSessionEnded;
         }
     }
     return result;
@@ -1313,12 +1309,13 @@ ApiResult<void> FramegrabberSourceController::requestToolInternal(
     using Result = ApiResult<QJsonValue>;
     using Admission = ApiResult<void>;
     if (!completion) return Admission::failure(ApiErrorCode::InvalidArgument, "Completion is required.");
-    std::optional<ToolDescriptor> descriptor;
-    for (const auto& candidate : toolDescriptors()) if (candidate.name == name) descriptor = candidate;
-    if (!descriptor) return Admission::failure(ApiErrorCode::NotFound, "Tool is not declared.");
+    const auto& tools = toolDeclarations();
+    const auto descriptor = std::find_if(tools.cbegin(), tools.cend(),
+        [&name](const ToolDescriptor& tool) { return tool.name == name; });
+    if (descriptor == tools.cend()) return Admission::failure(ApiErrorCode::NotFound, "Tool is not declared.");
     if (version != descriptor->version) return Admission::failure(ApiErrorCode::Unsupported, "Unsupported tool version.");
     if (!_sessionAvailable.load(std::memory_order_acquire))
-        return Admission::failure(ApiErrorCode::Unavailable, descriptor->unavailableReason);
+        return Admission::failure(ApiErrorCode::Unavailable, kSessionEnded);
     // The registry validates schemas; direct callers get the same strict check here.
     const QJsonObject properties = descriptor->inputSchema.value("properties").toObject();
     for (auto it = arguments.begin(); it != arguments.end(); ++it)
@@ -1437,7 +1434,7 @@ ApiResult<void> FramegrabberSourceController::admitControl(
     using Result = ApiResult<QJsonValue>;
     using Admission = ApiResult<void>;
     if (!_sessionAvailable.load(std::memory_order_acquire))
-        return Admission::failure(ApiErrorCode::Unavailable, "The frame grabber session has ended.");
+        return Admission::failure(ApiErrorCode::Unavailable, kSessionEnded);
     if (name == "framegrabber.state") { deliver(Result::success(controlState())); return Admission::success(); }
     if (name == "framegrabber.applets") { deliver(Result::success(appletsJson(_backend))); return Admission::success(); }
     if (name == "framegrabber.cameras") { deliver(Result::success(camerasJson(_backend))); return Admission::success(); }

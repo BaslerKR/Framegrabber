@@ -1,6 +1,6 @@
 ## Unreleased
 
-- Avoid a second applet-choice enumeration unless an argument prompt needs it.
+- Validate tool calls without reading the applet catalog for unrelated requests. Published choices and retry prompts still reflect the current catalog.
 
 - Share numeric limit handling across applet and camera features while preserving the bounds reported by each source.
 

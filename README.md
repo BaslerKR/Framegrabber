@@ -174,7 +174,7 @@ The test does not establish CXP camera, multi-DMA or sustained-throughput accept
 
 ## Declared device and parameter contracts
 
-`FramegrabberSourceController` implements `IDeviceConnectionControl/1.0`, `IToolProvider/1.0` and `IDeviceParameterControl/1.0` over the same `Framegrabber` authority; the host's common device panel is the session UI.
+`FramegrabberSourceController` implements `IDeviceConnectionControl/1.0`, `IToolProvider/2.0` and `IDeviceParameterControl/1.0` over the same `Framegrabber` authority; the host's common device panel is the session UI.
 
 Playground declares the standard `device.*` lifecycle tools from `IDeviceConnectionControl`:
 

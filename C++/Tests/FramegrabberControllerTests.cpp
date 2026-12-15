@@ -471,6 +471,21 @@ void FramegrabberControllerTests::declaredActionsCarryPresentationAndPromptKinds
     QVERIFY(save != nullptr);
     QCOMPARE(save->inputSchema.value("properties").toObject().value("configuration").toObject()
         .value("format").toString(), QStringLiteral("file-save"));
+
+    // A catalog change updates both prompts, without leaking the previous choices.
+    {
+        std::lock_guard<std::mutex> lock(fake.state.mutex);
+        fake.state.catalog.resize(1);
+    }
+    const auto refreshed = controller.toolDescriptors();
+    for (const auto* name : {"framegrabber.applet-load", "framegrabber.configuration-load"})
+    {
+        const auto* descriptor = findDescriptor(refreshed, name);
+        QVERIFY2(descriptor != nullptr, name);
+        const auto property = descriptor->inputSchema.value("properties").toObject()
+            .value("applet").toObject();
+        QCOMPARE(property.value("enum").toArray(), QJsonArray{QStringLiteral("Acquisition")});
+    }
 }
 
 void FramegrabberControllerTests::typedArgumentRequiredPrompts()
@@ -502,7 +517,17 @@ void FramegrabberControllerTests::typedArgumentRequiredPrompts()
     QVERIFY(state.admission->succeeded());
     QVERIFY(state.result.has_value());
     QVERIFY(state.result->succeeded());
-    QVERIFY(catalogReads() - beforeState <= 1); // At most the schema read, no prompt options.
+    QCOMPARE(catalogReads(), beforeState);
+
+    // Invalid direct calls fail before resolving the board or building a choice list.
+    for (const auto& arguments : {QJsonObject{{"appletFile", "outside.hap"}},
+             QJsonObject{{"applet", 42}}, QJsonObject{{"applet", ""}},
+             QJsonObject{{"applet", QStringLiteral("bad\0name")}}})
+    {
+        const auto invalid = invoke("framegrabber.applet-load", arguments);
+        QVERIFY(!invalid.admission->succeeded());
+        QCOMPARE(invalid.admission->error()->code, ApiErrorCode::InvalidArgument);
+    }
 
     // A session without a connected board refuses before asking for a prompt argument.
     auto boardless = invoke("framegrabber.applet-load", QJsonObject{});
@@ -517,6 +542,7 @@ void FramegrabberControllerTests::typedArgumentRequiredPrompts()
     QVERIFY(boardlessFile.admission->error()->message.contains(
         QStringLiteral("No board is connected")));
     QVERIFY(!boardlessFile.result.has_value());
+    QCOMPARE(catalogReads(), beforeState);
 
     auto run = invoke("framegrabber.applet-load",
         QJsonObject{{"board", "Test Board (SN1)"}});
@@ -537,6 +563,10 @@ void FramegrabberControllerTests::typedArgumentRequiredPrompts()
     QVERIFY(arbitrary.result.has_value());
     QVERIFY(!arbitrary.result->succeeded());
     QCOMPARE(arbitrary.result->error()->code, ApiErrorCode::ArgumentRequired);
+    const auto choices = arbitrary.result->error()->details.value("argumentRequired").toObject()
+        .value("options").toArray();
+    QVERIFY(choices.contains(QStringLiteral("Acquisition")));
+    QVERIFY(!choices.contains(QStringLiteral("C:/outside/evil.hap")));
 
     auto file = invoke("framegrabber.configuration-load",
         QJsonObject{{"board", "Test Board (SN1)"}});
@@ -566,6 +596,9 @@ void FramegrabberControllerTests::typedArgumentRequiredPrompts()
         QVERIFY(!mcfOptions.contains(QString::fromStdString(fake.state.outsideMcfApplet)));
         catalog.swap(fake.state.catalog);
     }
+    const auto missing = invoke("framegrabber.applet-load", QJsonObject{{"board", "Test Board (SN1)"}});
+    QVERIFY(!missing.admission->succeeded());
+    QCOMPARE(missing.admission->error()->code, ApiErrorCode::InvalidArgument);
     auto denied = invoke("framegrabber.configuration-load", outsideMcf);
     QVERIFY(!denied.admission->succeeded());
     QCOMPARE(denied.admission->error()->code, ApiErrorCode::PermissionDenied);
