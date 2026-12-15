@@ -1340,13 +1340,15 @@ ApiResult<void> FramegrabberSourceController::requestToolInternal(
         arguments.insert(QStringLiteral("board"), QString::fromStdString(connected));
     }
 
-    const QStringList options = appletOptions(_backend);
     for (const auto required : descriptor->inputSchema.value("required").toArray())
     {
         if (arguments.contains(required.toString())) continue;
         const QString field = required.toString();
-        if (field == QLatin1String("applet") && !options.isEmpty())
+        if (field == QLatin1String("applet"))
         {
+            const QStringList options = appletOptions(_backend);
+            if (options.isEmpty())
+                return Admission::failure(ApiErrorCode::InvalidArgument, "Exact typed arguments are required.");
             // A missing installed applet is a retryable prompt, never an effect.
             try { completion(argumentRequiredFailure("applet", "enum",
                 "Choose one of the applets installed for this board.", options)); }
@@ -1372,6 +1374,7 @@ ApiResult<void> FramegrabberSourceController::requestToolInternal(
         const std::string requested = arguments.value("applet").toString().toStdString();
         if (catalogApplet(_backend, requested).empty())
         {
+            const QStringList options = appletOptions(_backend);
             if (options.isEmpty())
                 return Admission::failure(ApiErrorCode::PermissionDenied,
                     "Only applets listed by framegrabber.applets can be loaded through the API; refresh the catalog first.");

@@ -39,6 +39,7 @@ struct FramegrabberTestState
     std::uint64_t generation = 0;
     int dmaCount = 2;
     int appletCommands = 0;
+    int appletCatalogReads = 0;
     int cameraCommands = 0;
     std::string appletPath;
     std::string appletName;
@@ -315,6 +316,7 @@ struct FramegrabberTestBackend
         };
         result.appletCatalog = [shared] {
             std::lock_guard<std::mutex> lock(shared->mutex);
+            ++shared->appletCatalogReads;
             return shared->catalog;
         };
         result.resolveApplet = [shared](const std::string& reference) {

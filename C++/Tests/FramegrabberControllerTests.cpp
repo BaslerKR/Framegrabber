@@ -493,6 +493,17 @@ void FramegrabberControllerTests::typedArgumentRequiredPrompts()
         return run;
     };
 
+    const auto catalogReads = [&fake] {
+        std::lock_guard<std::mutex> lock(fake.state.mutex);
+        return fake.state.appletCatalogReads;
+    };
+    const int beforeState = catalogReads();
+    auto state = invoke("framegrabber.state", QJsonObject{});
+    QVERIFY(state.admission->succeeded());
+    QVERIFY(state.result.has_value());
+    QVERIFY(state.result->succeeded());
+    QCOMPARE(catalogReads() - beforeState, 1); // Tool schema only, no prompt options.
+
     // A session without a connected board refuses before asking for a prompt argument.
     auto boardless = invoke("framegrabber.applet-load", QJsonObject{});
     QVERIFY(!boardless.admission->succeeded());
