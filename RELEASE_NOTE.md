@@ -1,5 +1,7 @@
 ## Unreleased
 
+- Share immutable camera feature declarations across parameter requests while the XML is unchanged. Each request still checks the current XML and observes live feature values and access gates.
+
 - Use one MCF tracking state for applet writes. An uncertain baseline stays unknown after later writes until the configuration tracking is reset.
 
 - Validate tool calls without reading the applet catalog for unrelated requests. Published choices and retry prompts still reflect the current catalog.

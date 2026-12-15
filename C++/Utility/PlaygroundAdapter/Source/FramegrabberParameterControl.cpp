@@ -4,7 +4,6 @@
 #include <QDomDocument>
 #include <QHash>
 #include <QSet>
-#include <QStringList>
 #include <QThread>
 #include <QtConcurrent/QtConcurrentRun>
 
@@ -341,36 +340,6 @@ QString featureDisplayName(const QDomElement& element, const QString& fallback)
 {
     const QString displayName = elementText(element, QStringLiteral("DisplayName"));
     return displayName.isEmpty() ? fallback : displayName;
-}
-
-QDomElement findFeatureElement(const QDomElement& root, const QString& name)
-{
-    static const QStringList featureTags{
-        QStringLiteral("Integer"), QStringLiteral("IntReg"), QStringLiteral("MaskedIntReg"),
-        QStringLiteral("Float"), QStringLiteral("FloatReg"), QStringLiteral("Enumeration"),
-        QStringLiteral("Boolean"), QStringLiteral("String"), QStringLiteral("StringReg"),
-        QStringLiteral("Command"), QStringLiteral("Register")};
-    for (const QString& tag : featureTags)
-    {
-        const QDomNodeList nodes = root.elementsByTagName(tag);
-        for (int index = 0; index < nodes.count(); ++index)
-        {
-            const QDomElement element = nodes.at(index).toElement();
-            if (element.attribute(QStringLiteral("Name")) == name) return element;
-        }
-    }
-    return {};
-}
-
-QDomElement findCategoryElement(const QDomElement& root, const QString& name)
-{
-    const QDomNodeList categories = root.elementsByTagName(QStringLiteral("Category"));
-    for (int index = 0; index < categories.count(); ++index)
-    {
-        const QDomElement category = categories.at(index).toElement();
-        if (category.attribute(QStringLiteral("Name")) == name) return category;
-    }
-    return {};
 }
 
 /** @brief One feature and category index built once per XML document. */
@@ -797,7 +766,8 @@ FramegrabberSourceController::Observation FramegrabberSourceController::observeA
                 if (!camera.connected) continue;
                 const auto declarations = cameraDeclarations(capability.transport,
                     camera.dmaIndex, connection);
-                for (const auto& declaration : declarations)
+                if (!declarations) continue;
+                for (const auto& declaration : *declarations)
                 {
                     visit(observeCameraParameter(declaration, capability.transport,
                         camera.dmaIndex, connection));
@@ -827,13 +797,13 @@ FramegrabberSourceController::Observation FramegrabberSourceController::observeA
     return result;
 }
 
-std::vector<FramegrabberCameraFeatureDeclaration>
+std::shared_ptr<const FramegrabberSourceController::CameraDeclarations>
 FramegrabberSourceController::cameraDeclarations(const Transport transport,
                                                  const unsigned int dmaIndex,
                                                  const std::string& connection)
 {
     const std::string key = connection + "/" + cameraScope(transport, dmaIndex);
-    const auto xml = _backend.cameraFeatureXml
+    auto xml = _backend.cameraFeatureXml
         ? _backend.cameraFeatureXml(transport, dmaIndex) : std::string{};
     {
         std::lock_guard<std::mutex> lock(_observationMutex);
@@ -841,21 +811,16 @@ FramegrabberSourceController::cameraDeclarations(const Transport transport,
         {
             // A refresh or camera reconnect may temporarily report no XML; do not serve a
             // previous camera's feature list under the same connection and DMA.
-            _cameraFeatureXml.erase(key);
             _cameraDeclarations.erase(key);
             return {};
         }
-        const auto cachedXml = _cameraFeatureXml.find(key);
-        if (cachedXml != _cameraFeatureXml.end() && cachedXml->second == xml)
-        {
-            const auto cached = _cameraDeclarations.find(key);
-            if (cached != _cameraDeclarations.end()) return cached->second;
-        }
+        const auto cached = _cameraDeclarations.find(key);
+        if (cached != _cameraDeclarations.end() && cached->second.xml == xml)
+            return cached->second.declarations;
     }
-    auto parsed = parseCameraFeatureDeclarations(xml);
+    auto parsed = std::make_shared<const CameraDeclarations>(parseCameraFeatureDeclarations(xml));
     std::lock_guard<std::mutex> lock(_observationMutex);
-    _cameraFeatureXml[key] = xml;
-    _cameraDeclarations[key] = parsed;
+    _cameraDeclarations.insert_or_assign(key, CameraDeclarationCacheEntry{std::move(xml), parsed});
     return parsed;
 }
 
@@ -1045,7 +1010,7 @@ DeviceParameterResult FramegrabberSourceController::requestParameter(
             if (camera)
             {
                 const auto declarations = cameraDeclarations(transport, dma, target.connectionId);
-                const auto* feature = findCameraFeature(declarations, target.name);
+                const auto* feature = declarations ? findCameraFeature(*declarations, target.name) : nullptr;
                 if (!feature) {
                     result = failure(Error::NotFound, "Camera feature was not found.");
                 } else {
@@ -1090,7 +1055,8 @@ DeviceParameterResult FramegrabberSourceController::requestParameter(
                             result.descriptor.reset();
                             const auto refreshed = cameraDeclarations(transport, dma,
                                 target.connectionId);
-                            if (const auto* after = findCameraFeature(refreshed, target.name))
+                            if (const auto* after = refreshed
+                                    ? findCameraFeature(*refreshed, target.name) : nullptr)
                                 result.descriptor = observeCameraParameter(*after, transport, dma,
                                     target.connectionId);
                         }

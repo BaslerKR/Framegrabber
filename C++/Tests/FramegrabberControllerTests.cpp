@@ -1598,24 +1598,49 @@ void FramegrabberControllerTests::cameraRefreshReplacesTheCachedFeatureTree()
     const auto* height = findParameter(parameters.parameters, "Camera:cxp:0", "Height");
     QVERIFY(height != nullptr);
     QVERIFY(height->categoryPath == std::vector<std::string>({"Image"}));
-    QVERIFY(findParameter(parameters.parameters, "Camera:cxp:0", "Width") != nullptr);
+    const auto* width = findParameter(parameters.parameters, "Camera:cxp:0", "Width");
+    QVERIFY(width != nullptr);
 
-    // A temporary empty feature XML drops the camera scope instead of serving the old tree.
+    // The same connection can report a different document without an explicit refresh.
+    {
+        std::lock_guard<std::mutex> lock(fake.state.mutex);
+        fake.state.extendedCameraXml = false;
+    }
+    Sink<DeviceParameterResult> removed;
+    QCOMPARE(controller.requestReadParameter(height->target, removed.completion()).error,
+        DeviceParameterError::None);
+    QVERIFY(removed.wait());
+    QCOMPARE(removed.take().error, DeviceParameterError::NotFound);
+
+    // Missing XML must reject an otherwise valid write before it reaches the camera.
     {
         std::lock_guard<std::mutex> lock(fake.state.mutex);
         fake.state.cameraXmlEmpty = true;
     }
+    Sink<DeviceParameterResult> rejected;
+    QCOMPARE(controller.requestWriteParameter(width->target, std::int64_t(800), std::nullopt,
+        rejected.completion()).error, DeviceParameterError::None);
+    QVERIFY(rejected.wait());
+    const auto result = rejected.take();
+    QCOMPARE(result.error, DeviceParameterError::NotFound);
+    QCOMPARE(result.effect, DeviceParameterEffect::None);
+    QVERIFY(!result.descriptor);
     parameters = inventory();
     QCOMPARE(parameters.result.error, DeviceParameterError::None);
     QVERIFY(findParameter(parameters.parameters, "Camera:cxp:0", "Width") == nullptr);
+    QVERIFY(findParameter(parameters.parameters, "Applet:0", "Width") != nullptr);
     {
         std::lock_guard<std::mutex> lock(fake.state.mutex);
+        QCOMPARE(fake.state.cameraValues.at("Width"), std::string("1280"));
         fake.state.cameraXmlEmpty = false;
     }
     parameters = inventory();
     QCOMPARE(parameters.result.error, DeviceParameterError::None);
-    QVERIFY(findParameter(parameters.parameters, "Camera:cxp:0", "Width") != nullptr);
+    const auto* restored = findParameter(parameters.parameters, "Camera:cxp:0", "Width");
+    QVERIFY(restored && restored->value);
+    QCOMPARE(std::get<std::int64_t>(*restored->value), std::int64_t(1280));
 }
+
 void FramegrabberControllerTests::notificationQueueOverflowsToResync()
 {
     framegrabber::ParameterNotificationHub hub(

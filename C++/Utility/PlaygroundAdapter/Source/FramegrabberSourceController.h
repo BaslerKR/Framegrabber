@@ -229,8 +229,13 @@ private:
         const std::string& connection, std::string* gateError = nullptr);
     /** @brief Observes every applet and camera parameter for one connection. */
     Observation observeAll(const std::string& connection, bool purge);
-    /** @brief Copies the cached camera declarations, parsing the XML once per generation. */
-    std::vector<FramegrabberCameraFeatureDeclaration> cameraDeclarations(
+    using CameraDeclarations = std::vector<FramegrabberCameraFeatureDeclaration>;
+    struct CameraDeclarationCacheEntry {
+        std::string xml;
+        std::shared_ptr<const CameraDeclarations> declarations;
+    };
+    /** @brief Keeps one immutable tree alive across refreshes. Missing XML returns null. */
+    std::shared_ptr<const CameraDeclarations> cameraDeclarations(
         Framegrabber::CameraTransport transport, unsigned int dmaIndex,
         const std::string& connection);
     /** @brief Copies one complete snapshot from the current observations. */
@@ -314,10 +319,8 @@ private:
     std::map<std::string, DeviceParameterDescriptor> _observations;
     /** @brief Descriptors as last delivered to subscriptions; never the request-path cache. */
     std::map<std::string, DeviceParameterDescriptor> _publishedObservations;
-    /** @brief Parsed camera feature XML per connection generation and DMA channel. */
-    std::map<std::string, std::vector<FramegrabberCameraFeatureDeclaration>> _cameraDeclarations;
-    /** @brief Feature XML that produced each parsed declaration list; refresh clears it. */
-    std::map<std::string, std::string> _cameraFeatureXml;
+    /** @brief Feature XML and its parsed tree per connection, transport and DMA channel. */
+    std::map<std::string, CameraDeclarationCacheEntry> _cameraDeclarations;
     std::atomic<std::uint64_t> _revision{0};
     /** @brief Serializes observation passes independently of the shared control gate. */
     std::mutex _observationCycleMutex;
