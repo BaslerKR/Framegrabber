@@ -1,5 +1,7 @@
 ## Unreleased
 
+- Use one MCF tracking state for applet writes. An uncertain baseline stays unknown after later writes until the configuration tracking is reset.
+
 - Validate tool calls without reading the applet catalog for unrelated requests. Published choices and retry prompts still reflect the current catalog.
 
 - Share numeric limit handling across applet and camera features while preserving the bounds reported by each source.

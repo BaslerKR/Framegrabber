@@ -613,13 +613,11 @@ void FramegrabberSourceController::publishPanelObservation()
 {
     // Capture tracking state and generation BEFORE reading any backend getter so
     // any concurrent connect/load/write/disconnect invalidates this build.
-    bool dirty = false;
-    bool baselineUnknown = false;
+    ConfigurationTracking tracking;
     std::uint64_t generation = 0;
     {
         std::lock_guard<std::mutex> lock(_panelObservationMutex);
-        dirty = _configurationDirty;
-        baselineUnknown = _configurationBaselineUnknown;
+        tracking = _configurationTracking;
         generation = _panelObservationGeneration;
     }
     const bool opened = _sessionAvailable.load(std::memory_order_acquire)
@@ -673,7 +671,7 @@ void FramegrabberSourceController::publishPanelObservation()
     configuration.kind = DeviceObservationKind::String;
     configuration.placement = DeviceObservationPlacement::Telemetry;
     configuration.supported = true;
-    if (baselineUnknown)
+    if (tracking == ConfigurationTracking::Unknown)
     {
         configuration.quality = DeviceObservationQuality::Unknown;
         configuration.available = false;
@@ -694,9 +692,10 @@ void FramegrabberSourceController::publishPanelObservation()
         configuration.quality = DeviceObservationQuality::Fresh;
         configuration.available = true;
         configuration.value = boundedObservationPath(configurationPath);
-        configuration.stateLabel = dirty ? "Modified" : "Loaded";
-        configuration.tone = dirty ? DeviceObservationTone::Attention
-                                   : DeviceObservationTone::Neutral;
+        const bool modified = tracking == ConfigurationTracking::Modified;
+        configuration.stateLabel = modified ? "Modified" : "Loaded";
+        configuration.tone = modified ? DeviceObservationTone::Attention
+                                      : DeviceObservationTone::Neutral;
     }
 
     DeviceObservationSnapshot snapshot;
@@ -760,37 +759,28 @@ void FramegrabberSourceController::clearPanelObservation(
     }
 }
 
-void FramegrabberSourceController::resetConfigurationTracking(const bool baselineUnknown)
+void FramegrabberSourceController::resetConfigurationTracking(const ConfigurationTracking tracking)
 {
     std::lock_guard<std::mutex> lock(_panelObservationMutex);
-    _configurationDirty = false;
-    _configurationBaselineUnknown = baselineUnknown;
+    _configurationTracking = tracking;
     ++_panelObservationGeneration;
 }
 
-void FramegrabberSourceController::markConfigurationModified()
+void FramegrabberSourceController::trackAppletParameterEffect(const DeviceParameterEffect effect)
 {
+    if (effect != DeviceParameterEffect::Applied && effect != DeviceParameterEffect::Unknown)
+        return;
     const bool eligible = _sessionAvailable.load(std::memory_order_acquire)
         && _backend.isOpened && _backend.isOpened()
         && _backend.configurationPath && !_backend.configurationPath().empty();
     if (eligible)
     {
         std::lock_guard<std::mutex> lock(_panelObservationMutex);
-        _configurationDirty = true;
-        ++_panelObservationGeneration;
-    }
-    publishPanelObservation();
-}
-
-void FramegrabberSourceController::markConfigurationBaselineUnknown()
-{
-    const bool eligible = _sessionAvailable.load(std::memory_order_acquire)
-        && _backend.isOpened && _backend.isOpened()
-        && _backend.configurationPath && !_backend.configurationPath().empty();
-    if (eligible)
-    {
-        std::lock_guard<std::mutex> lock(_panelObservationMutex);
-        _configurationBaselineUnknown = true;
+        if (effect == DeviceParameterEffect::Unknown)
+            _configurationTracking = ConfigurationTracking::Unknown;
+        // A later confirmed write does not restore a known MCF baseline.
+        else if (_configurationTracking != ConfigurationTracking::Unknown)
+            _configurationTracking = ConfigurationTracking::Modified;
         ++_panelObservationGeneration;
     }
     publishPanelObservation();
@@ -1689,7 +1679,7 @@ ApiResult<void> FramegrabberSourceController::admitControl(
                     ? backend->configurationPath() : std::string{};
                 if (actualPath != previousConfigurationPath)
                 {
-                    resetConfigurationTracking(/*baselineUnknown=*/true);
+                    resetConfigurationTracking(ConfigurationTracking::Unknown);
                     publishPanelObservation();
                 }
                 else

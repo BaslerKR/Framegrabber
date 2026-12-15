@@ -1861,6 +1861,17 @@ void FramegrabberControllerTests::publishesAppletAndConfigurationObservationsAnd
     QVERIFY(configuration != nullptr);
     QCOMPARE(configuration->stateLabel, std::string("Not loaded"));
 
+    // An applied Applet write also leaves the panel unchanged until an MCF is loaded.
+    const auto unloadedWidth = freshWidth("Applet:0");
+    QVERIFY(unloadedWidth.has_value());
+    const auto unloadedWrite = write(unloadedWidth->target, std::int64_t(760), unloadedWidth->revision);
+    QCOMPARE(unloadedWrite.error, DeviceParameterError::None);
+    QCOMPARE(unloadedWrite.effect, DeviceParameterEffect::Applied);
+    snapshot = controller.observationSnapshot();
+    QVERIFY(snapshot.has_value());
+    QCOMPARE(snapshot->sequence, lastSequence);
+    QCOMPARE(pushedCount(), std::size_t(1));
+
     // Loading the MCF publishes the clean loaded state.
     auto load = invoke(QStringLiteral("framegrabber.configuration-load"),
         QJsonObject{{QStringLiteral("configuration"), QStringLiteral("synthetic.mcf")},
@@ -1889,7 +1900,10 @@ void FramegrabberControllerTests::publishesAppletAndConfigurationObservationsAnd
     QVERIFY(appletWidth.has_value());
     const auto rejected = write(appletWidth->target, std::int64_t(70000), appletWidth->revision);
     QVERIFY(rejected.error != DeviceParameterError::None);
+    QCOMPARE(rejected.effect, DeviceParameterEffect::None);
     snapshot = controller.observationSnapshot();
+    QVERIFY(snapshot.has_value());
+    QCOMPARE(snapshot->sequence, lastSequence);
     configuration = entryOf(*snapshot, "configuration");
     QVERIFY(configuration != nullptr);
     QCOMPARE(configuration->stateLabel, std::string("Loaded"));
@@ -1945,7 +1959,48 @@ void FramegrabberControllerTests::publishesAppletAndConfigurationObservationsAnd
     {
         std::lock_guard<std::mutex> lock(fake.state.mutex);
         fake.state.failSaveConfiguration = false;
+        fake.state.throwAfterNextAppletWrite = true;
     }
+    const auto beforeUncertain = freshWidth("Applet:0");
+    QVERIFY(beforeUncertain.has_value());
+    const auto pushedBeforeUncertain = pushedCount();
+    const auto uncertain = write(beforeUncertain->target, std::int64_t(840), beforeUncertain->revision);
+    QCOMPARE(uncertain.error, DeviceParameterError::BackendFailure);
+    QCOMPARE(uncertain.effect, DeviceParameterEffect::Unknown);
+    QVERIFY(!uncertain.descriptor.has_value());
+    snapshot = controller.observationSnapshot();
+    QVERIFY(snapshot.has_value());
+    QVERIFY(deviceObservationSnapshotValid(*snapshot));
+    QVERIFY(snapshot->sequence > lastSequence);
+    lastSequence = snapshot->sequence;
+    configuration = entryOf(*snapshot, "configuration");
+    QVERIFY(configuration != nullptr);
+    QCOMPARE(configuration->quality, DeviceObservationQuality::Unknown);
+    QVERIFY(!configuration->available);
+    QVERIFY(!configuration->value.has_value());
+    QVERIFY(configuration->stateLabel.empty());
+    QCOMPARE(configuration->tone, DeviceObservationTone::Neutral);
+    QCOMPARE(pushedCount(), pushedBeforeUncertain + 1);
+    QCOMPARE(latestPushed().sequence, lastSequence);
+
+    // A later successful write confirms only its own effect, not the MCF baseline.
+    const auto afterUncertain = freshWidth("Applet:0");
+    QVERIFY(afterUncertain.has_value() && afterUncertain->value.has_value());
+    QCOMPARE(std::get<std::int64_t>(*afterUncertain->value), std::int64_t(840));
+    const auto laterWrite = write(afterUncertain->target, std::int64_t(860), afterUncertain->revision);
+    QCOMPARE(laterWrite.error, DeviceParameterError::None);
+    QCOMPARE(laterWrite.effect, DeviceParameterEffect::Applied);
+    QVERIFY(laterWrite.descriptor.has_value() && laterWrite.descriptor->value.has_value());
+    QCOMPARE(std::get<std::int64_t>(*laterWrite.descriptor->value), std::int64_t(860));
+    snapshot = controller.observationSnapshot();
+    QVERIFY(snapshot.has_value());
+    configuration = entryOf(*snapshot, "configuration");
+    QVERIFY(configuration != nullptr);
+    QCOMPARE(configuration->quality, DeviceObservationQuality::Unknown);
+    QCOMPARE(snapshot->sequence, lastSequence);
+    QCOMPARE(pushedCount(), pushedBeforeUncertain + 1);
+
+    // Saving a confirmed baseline clears Unknown.
     auto saved = invoke(QStringLiteral("framegrabber.configuration-save"),
         QJsonObject{{QStringLiteral("configuration"), QStringLiteral("synthetic.mcf")},
                     {QStringLiteral("connectionId"), QString::fromStdString(snapshot->connectionId)}});
@@ -1999,7 +2054,7 @@ void FramegrabberControllerTests::publishesAppletAndConfigurationObservationsAnd
     QVERIFY(latestPushed().entries.empty());
     {
         std::lock_guard<std::mutex> lock(pushedMutex);
-        QCOMPARE(pushed.size(), std::size_t(6));
+        QCOMPARE(pushed.size(), std::size_t(7));
         for (std::size_t index = 0; index < pushed.size(); ++index)
         {
             QVERIFY(deviceObservationSnapshotValid(pushed[index]));

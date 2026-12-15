@@ -240,12 +240,11 @@ private:
     void publishPanelObservation();
     /** @brief Publishes the cleared snapshot once a real snapshot existed. */
     void clearPanelObservation(std::optional<std::uint64_t> expectedGeneration = std::nullopt);
-    /** @brief Resets the MCF dirty/baseline tracking for a freshly loaded configuration. */
-    void resetConfigurationTracking(bool baselineUnknown = false);
-    /** @brief Marks the loaded MCF modified after an applied Applet-scope write. */
-    void markConfigurationModified();
-    /** @brief Marks the MCF baseline unknown after an uncertain applied write. */
-    void markConfigurationBaselineUnknown();
+    enum class ConfigurationTracking { Clean, Modified, Unknown };
+    /** @brief Resets MCF tracking after a load, save, rollback, or connection change. */
+    void resetConfigurationTracking(ConfigurationTracking tracking = ConfigurationTracking::Clean);
+    /** @brief Tracks applied or uncertain Applet writes against the loaded MCF. */
+    void trackAppletParameterEffect(DeviceParameterEffect effect);
     /** @brief Returns whether any parameter of one connection has been observed. */
     [[nodiscard]] bool hasObservations(const std::string& connection) const;
 
@@ -309,8 +308,7 @@ private:
     std::uint64_t _panelObservationSequence = 0;
     std::uint64_t _panelObservationGeneration = 0;
     IDeviceObservationControl::Listener _panelObservationListener;
-    bool _configurationDirty = false;
-    bool _configurationBaselineUnknown = false;
+    ConfigurationTracking _configurationTracking = ConfigurationTracking::Clean;
     mutable std::mutex _observationMutex;
     // Revisions change only when an observed descriptor differs.
     std::map<std::string, DeviceParameterDescriptor> _observations;

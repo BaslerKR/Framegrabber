@@ -1034,9 +1034,8 @@ DeviceParameterResult FramegrabberSourceController::requestParameter(
     if (workerBusy() || (_backend.tryBeginControl && !_backend.tryBeginControl()))
         return failure(Error::Busy, "Another frame grabber control operation is active.");
 
-    const bool isAppletScope = parseAppletScope(target.scope).has_value();
     _work = QtConcurrent::run([this, target = std::move(target), value = std::move(value), revision,
-                               mutate, appletDma, camera, isAppletScope,
+                               mutate, appletDma, camera,
                                completion = std::move(completion)] {
         DeviceParameterResult result;
         bool dispatched = false;
@@ -1208,13 +1207,8 @@ DeviceParameterResult FramegrabberSourceController::requestParameter(
             }
         }
         if (_backend.endControl) _backend.endControl();
-        if (dispatched && isAppletScope)
-        {
-            if (result.effect == DeviceParameterEffect::Applied)
-                markConfigurationModified();
-            else if (result.effect == DeviceParameterEffect::Unknown)
-                markConfigurationBaselineUnknown();
-        }
+        if (dispatched && appletDma)
+            trackAppletParameterEffect(result.effect);
         if (dispatched) wakeObservation(false);
         complete(completion, std::move(result));
     });

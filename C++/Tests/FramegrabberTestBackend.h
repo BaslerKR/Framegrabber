@@ -59,6 +59,7 @@ struct FramegrabberTestState
     bool failSaveConfiguration = false;
     /** @brief Let an opt-in test fail a configuration load after clearing the path. */
     bool failConfigurationLoadAfterClearingPath = false;
+    bool throwAfterNextAppletWrite = false;
     bool extendedCameraXml = false;
     bool cameraXmlEmpty = false;
     bool failCameraGateReads = false;
@@ -536,6 +537,8 @@ struct FramegrabberTestBackend
             else if (const auto* number = std::get_if<double>(&value)) shared->floats[key] = *number;
             else if (const auto* text = std::get_if<std::string>(&value)) shared->strings[key] = *text;
             shared->parameterWrites.emplace_back(id, value);
+            if (std::exchange(shared->throwAfterNextAppletWrite, false))
+                throw std::runtime_error("Synthetic applet write failure after apply.");
             if (sdkResult) *sdkResult = 0;
             return true;
         };
