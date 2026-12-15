@@ -54,6 +54,8 @@ struct FramegrabberTestState
     bool mcfReferencesOutsideApplet = false;
     /** @brief Let an opt-in test fail configuration saves. */
     bool failSaveConfiguration = false;
+    /** @brief Let an opt-in test fail a configuration load after clearing the path. */
+    bool failConfigurationLoadAfterClearingPath = false;
     bool extendedCameraXml = false;
     bool cameraXmlEmpty = false;
     bool failCameraGateReads = false;
@@ -365,6 +367,11 @@ struct FramegrabberTestBackend
         result.loadAppletConfiguration =
             [shared](const std::string& applet, const std::string& configuration, const std::string& board) {
                 std::lock_guard<std::mutex> lock(shared->mutex);
+                if (shared->failConfigurationLoadAfterClearingPath)
+                {
+                    shared->configuration.clear();
+                    return false;
+                }
                 std::string path = applet;
                 if (path.empty())
                     path = (shared->acceptAnyConfiguration || configuration == "installed.mcf")

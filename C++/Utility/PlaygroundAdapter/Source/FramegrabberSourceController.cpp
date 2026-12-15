@@ -1006,13 +1006,11 @@ void FramegrabberSourceController::registerCallbacks()
                 {
                     if (guard) guard->publishSourceDescriptors();
                 }, Qt::QueuedConnection);
+                // Publish only: tracking resets run deterministically on the
+                // connect/load completions, never from this queued callback.
                 QMetaObject::invokeMethod(this, [guard]
                 {
-                    if (guard)
-                    {
-                        guard->resetConfigurationTracking();
-                        guard->publishPanelObservation();
-                    }
+                    if (guard) guard->publishPanelObservation();
                 }, Qt::QueuedConnection);
                 wakeObservation(false);
             }
@@ -1020,11 +1018,7 @@ void FramegrabberSourceController::registerCallbacks()
             {
                 QMetaObject::invokeMethod(this, [guard]
                 {
-                    if (guard)
-                    {
-                        guard->resetConfigurationTracking();
-                        guard->clearPanelObservation();
-                    }
+                    if (guard) guard->publishPanelObservation();
                 }, Qt::QueuedConnection);
                 wakeObservation(false);
             }
@@ -1048,7 +1042,6 @@ void FramegrabberSourceController::registerCallbacks()
 
     if (_backend.isOpened && _backend.isOpened())
     {
-        resetConfigurationTracking();
         publishPanelObservation();
     }
 }
@@ -1686,9 +1679,17 @@ ApiResult<void> FramegrabberSourceController::admitControl(
                 const std::string actualPath = backend->configurationPath
                     ? backend->configurationPath() : std::string{};
                 if (actualPath != previousConfigurationPath)
-                    markConfigurationBaselineUnknown();
+                {
+                    resetConfigurationTracking(/*baselineUnknown=*/true);
+                    publishPanelObservation();
+                }
                 else
                     publishPanelObservation();
+            }
+            else
+            {
+                resetConfigurationTracking();
+                clearPanelObservation();
             }
         }
         else if (name == QLatin1String("framegrabber.configuration-save"))

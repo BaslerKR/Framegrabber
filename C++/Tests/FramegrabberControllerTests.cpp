@@ -48,6 +48,7 @@ private slots:
     void notificationQueueOverflowsToResync();
     void terminalChangeFollowsInitialSnapshot();
     void publishesAppletAndConfigurationObservationsAndDirtyState();
+    void failedConfigurationLoadRollbackPublishesUnknownBaseline();
     void samplesImageRejectionsPerSourceAndRun();
 };
 
@@ -1869,6 +1870,77 @@ void FramegrabberControllerTests::publishesAppletAndConfigurationObservationsAnd
     QVERIFY(snapshot->connectionId.empty());
     QVERIFY(snapshot->entries.empty());
     QVERIFY(snapshot->sequence > lastSequence);
+}
+
+void FramegrabberControllerTests::failedConfigurationLoadRollbackPublishesUnknownBaseline()
+{
+    FramegrabberTestBackend fake;
+    FramegrabberSourceController controller(nullptr);
+    FramegrabberControllerTestAccess::install(controller, fake);
+    {
+        std::lock_guard<std::mutex> lock(fake.state.mutex);
+        fake.state.acceptAnyConfiguration = true;
+    }
+    struct ToolRun
+    {
+        std::optional<ApiResult<void>> admission;
+        std::optional<ApiResult<QJsonValue>> result;
+    };
+    const auto invoke = [&controller](const QString& name, QJsonObject arguments) {
+        ToolRun run;
+        Sink<ApiResult<QJsonValue>> sink;
+        run.admission = controller.requestTool(name, 1, std::move(arguments), sink.completion());
+        if (run.admission->succeeded() && sink.wait()) run.result = sink.take();
+        return run;
+    };
+
+    const auto outcome = connectBoard(controller);
+    QVERIFY2(outcome.error.isEmpty(), qPrintable(outcome.error));
+    auto snapshot = controller.observationSnapshot();
+    QVERIFY(snapshot.has_value());
+    auto load = invoke(QStringLiteral("framegrabber.configuration-load"),
+        QJsonObject{{QStringLiteral("configuration"), QStringLiteral("synthetic.mcf")},
+                    {QStringLiteral("board"), QStringLiteral("Test Board (SN1)")},
+                    {QStringLiteral("connectionId"), QString::fromStdString(snapshot->connectionId)}});
+    QVERIFY(load.result.has_value());
+    QVERIFY2(load.result->succeeded(), load.result->error()
+        ? qPrintable(load.result->error()->message) : "");
+    snapshot = controller.observationSnapshot();
+    QVERIFY(snapshot.has_value());
+    const DeviceObservationEntry* configuration = nullptr;
+    for (const auto& entry : snapshot->entries)
+        if (entry.id == "configuration") configuration = &entry;
+    QVERIFY(configuration != nullptr);
+    QCOMPARE(configuration->stateLabel, std::string("Loaded"));
+
+    // A failed load whose rollback clears the configuration path leaves the
+    // baseline unknown: Unknown with no value, never a false Not loaded.
+    {
+        std::lock_guard<std::mutex> lock(fake.state.mutex);
+        fake.state.failConfigurationLoadAfterClearingPath = true;
+    }
+    auto failed = invoke(QStringLiteral("framegrabber.configuration-load"),
+        QJsonObject{{QStringLiteral("configuration"), QStringLiteral("synthetic.mcf")},
+                    {QStringLiteral("board"), QStringLiteral("Test Board (SN1)")},
+                    {QStringLiteral("connectionId"), QString::fromStdString(snapshot->connectionId)}});
+    QVERIFY(failed.result.has_value());
+    QVERIFY(!failed.result->succeeded());
+    {
+        std::lock_guard<std::mutex> lock(fake.state.mutex);
+        QVERIFY(fake.state.opened);
+        QVERIFY(fake.state.configuration.empty());
+    }
+    snapshot = controller.observationSnapshot();
+    QVERIFY(snapshot.has_value());
+    QVERIFY(deviceObservationSnapshotValid(*snapshot));
+    configuration = nullptr;
+    for (const auto& entry : snapshot->entries)
+        if (entry.id == "configuration") configuration = &entry;
+    QVERIFY(configuration != nullptr);
+    QCOMPARE(configuration->quality, DeviceObservationQuality::Unknown);
+    QVERIFY(!configuration->available);
+    QVERIFY(!configuration->value.has_value());
+    QVERIFY(configuration->stateLabel.empty());
 }
 
 QTEST_GUILESS_MAIN(FramegrabberControllerTests)
