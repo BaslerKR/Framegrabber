@@ -52,6 +52,7 @@ struct Collected
     std::mutex mutex;
     std::vector<QJsonObject> completions;
     std::vector<DeviceParameterChange> changes;
+    std::vector<DeviceObservationSnapshot> observations;
 };
 
 const DeviceParameterDescriptor* findParameter(
@@ -111,8 +112,46 @@ void FramegrabberParameterLoopbackTests::codecCarriesTreeSnapshotDeltaAndResync(
                     return;
                 std::lock_guard<std::mutex> lock(collected.mutex);
                 collected.changes.push_back(std::move(change));
+            } else if (name == QLatin1String("observations.changed")) {
+                DeviceObservationSnapshot snapshot;
+                QString error;
+                if (!DeviceRuntimeProtocol::decodeObservationSnapshot(
+                        data.value(QStringLiteral("snapshot")).toObject(), &snapshot, &error))
+                    return;
+                std::lock_guard<std::mutex> lock(collected.mutex);
+                collected.observations.push_back(std::move(snapshot));
             }
         });
+
+    // The connected controller's Applet/MCF snapshot crosses the codec as
+    // one observations.changed event with both entries intact.
+    loopback.setObservations(&controller);
+    QVERIFY(loopback.pollObservations());
+    {
+        std::lock_guard<std::mutex> lock(collected.mutex);
+        QCOMPARE(collected.observations.size(), std::size_t{1});
+        const auto& snapshot = collected.observations.front();
+        QCOMPARE(snapshot.connectionId, connection);
+        QVERIFY(deviceObservationSnapshotValid(snapshot));
+        const DeviceObservationEntry* applet = nullptr;
+        const DeviceObservationEntry* configuration = nullptr;
+        for (const auto& entry : snapshot.entries)
+        {
+            if (entry.id == "applet") applet = &entry;
+            if (entry.id == "configuration") configuration = &entry;
+        }
+        QVERIFY(applet != nullptr);
+        QCOMPARE(applet->placement, DeviceObservationPlacement::Telemetry);
+        QVERIFY(applet->value.has_value());
+        QCOMPARE(std::get<std::string>(*applet->value),
+                 std::string("C:/applets/Acquisition.hap"));
+        QCOMPARE(applet->sourceFeature, std::string("Acquisition"));
+        QVERIFY(configuration != nullptr);
+        QCOMPARE(configuration->placement, DeviceObservationPlacement::Telemetry);
+        QVERIFY(configuration->value.has_value());
+        QCOMPARE(std::get<std::string>(*configuration->value), std::string());
+        QCOMPARE(configuration->stateLabel, std::string("Not loaded"));
+    }
 
     const auto request = [&](const QString& id, const QString& op, const QJsonObject& args) {
         std::optional<DeviceParameterResult> admission;

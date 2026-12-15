@@ -3,6 +3,7 @@
 #include "DeviceRuntime/Contract/AbstractSourceController.h"
 #include "DeviceRuntime/Contract/DeviceConnectionControl.h"
 #include "DeviceRuntime/Contract/DeviceImageDiagnostics.h"
+#include "DeviceRuntime/Contract/DeviceObservationControl.h"
 #include "DeviceRuntime/Contract/DeviceParameterControl.h"
 #include "DeviceRuntime/Contract/FrameContextClient.h"
 #include "Framegrabber.h"
@@ -62,10 +63,11 @@ class FramegrabberSourceController final
       public IToolExecution,
       public IDeviceConnectionControl,
       public IDeviceParameterControl,
+      public IDeviceObservationControl,
       public IFrameContextClient
 {
     Q_OBJECT
-    Q_INTERFACES(IToolProvider IToolExecution IDeviceConnectionControl IDeviceParameterControl IFrameContextClient)
+    Q_INTERFACES(IToolProvider IToolExecution IDeviceConnectionControl IDeviceParameterControl IDeviceObservationControl IFrameContextClient)
 
 public:
     void setFrameContextSource(std::shared_ptr<GraphicsFrameContextSource> source) override;
@@ -124,6 +126,11 @@ public:
     /** @brief Stops delivery for one subscription and completes after the module drained it. */
     DeviceParameterResult releaseParameterChanges(std::string connectionId,
         std::string subscriptionId, IDeviceParameterControl::Completion completion) override;
+
+    /** @brief Copies the last committed Applet/MCF observation snapshot. */
+    std::optional<DeviceObservationSnapshot> observationSnapshot() const override;
+    /** @brief Installs the single copied-snapshot listener; empty stops delivery. */
+    void subscribeObservations(Listener listener) override;
 
 private:
     friend struct FramegrabberControllerTestAccess;
@@ -229,6 +236,16 @@ private:
     /** @brief Copies one complete snapshot from the current observations. */
     DeviceParameterChange snapshotChange(const std::string& connection,
                                          const std::string& subscriptionId) const;
+    /** @brief Publishes the current Applet/MCF state, or clears it while disconnected. */
+    void publishPanelObservation();
+    /** @brief Publishes the cleared snapshot once a real snapshot existed. */
+    void clearPanelObservation();
+    /** @brief Resets the MCF dirty/baseline tracking for a freshly loaded configuration. */
+    void resetConfigurationTracking(bool baselineUnknown = false);
+    /** @brief Marks the loaded MCF modified after an applied Applet-scope write. */
+    void markConfigurationModified();
+    /** @brief Marks the MCF baseline unknown after an uncertain applied write. */
+    void markConfigurationBaselineUnknown();
     /** @brief Returns whether any parameter of one connection has been observed. */
     [[nodiscard]] bool hasObservations(const std::string& connection) const;
 
@@ -288,6 +305,14 @@ private:
     bool _singleImageAcquisition = false;
 
     QFuture<void> _work;
+    // Panel observation state has its own mutex so publishing never
+    // nests inside the parameter-notification lock below.
+    mutable std::mutex _panelObservationMutex;
+    std::optional<DeviceObservationSnapshot> _panelObservationCache;
+    std::uint64_t _panelObservationSequence = 0;
+    IDeviceObservationControl::Listener _panelObservationListener;
+    bool _configurationDirty = false;
+    bool _configurationBaselineUnknown = false;
     mutable std::mutex _observationMutex;
     // Revisions change only when an observed descriptor differs.
     std::map<std::string, DeviceParameterDescriptor> _observations;

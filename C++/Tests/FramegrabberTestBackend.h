@@ -52,6 +52,8 @@ struct FramegrabberTestState
     bool acceptAnyConfiguration = false;
     /** @brief Let an opt-in test make an MCF reference an applet outside the catalog. */
     bool mcfReferencesOutsideApplet = false;
+    /** @brief Let an opt-in test fail configuration saves. */
+    bool failSaveConfiguration = false;
     bool extendedCameraXml = false;
     bool cameraXmlEmpty = false;
     bool failCameraGateReads = false;
@@ -380,6 +382,7 @@ struct FramegrabberTestBackend
             };
         result.saveConfiguration = [shared](const std::string& configuration) {
             std::lock_guard<std::mutex> lock(shared->mutex);
+            if (shared->failSaveConfiguration) return false;
             shared->savedConfiguration = configuration;
             return true;
         };

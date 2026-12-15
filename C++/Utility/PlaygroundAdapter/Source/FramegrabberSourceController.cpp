@@ -4,6 +4,7 @@
 #include "Utility/PlaygroundAdapter/FramegrabberGraphicsFrameStream.h"
 #include "DeviceRuntime/Contract/SessionFrame.h"
 
+#include <QDateTime>
 #include <QDebug>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -26,6 +27,46 @@ namespace
 {
 // Single acquisition waits for one frame per DMA; a trigger source may be idle.
 constexpr auto kSingleAcquisitionTimeout = std::chrono::seconds(30);
+
+/** @brief Bounds one observation string to its byte limit without an embedded NUL. */
+std::string boundedObservationText(std::string text, const std::size_t limit)
+{
+    const std::size_t nul = text.find('\0');
+    if (nul != std::string::npos) text.resize(nul);
+    if (text.size() > limit) text.resize(limit);
+    return text;
+}
+
+/** @brief Bounds a path to the string-value limit, keeping only the file name when long. */
+std::string boundedObservationPath(const std::string& path)
+{
+    if (path.size() <= deviceObservationStringValueLimit)
+        return boundedObservationText(path, deviceObservationStringValueLimit);
+    const std::size_t slash = path.find_last_of("/\\");
+    if (slash != std::string::npos && slash + 1 < path.size())
+        return boundedObservationText(path.substr(slash + 1), deviceObservationStringValueLimit);
+    return boundedObservationText(path, deviceObservationStringValueLimit);
+}
+
+/** @brief Returns whether two entry lists carry identical content. */
+bool sameObservationEntries(const std::vector<DeviceObservationEntry>& left,
+                            const std::vector<DeviceObservationEntry>& right)
+{
+    if (left.size() != right.size()) return false;
+    for (std::size_t index = 0; index < left.size(); ++index)
+    {
+        const auto& a = left[index];
+        const auto& b = right[index];
+        if (a.id != b.id || a.label != b.label || a.sourceFeature != b.sourceFeature
+            || a.unit != b.unit || a.iconId != b.iconId || a.compactLabel != b.compactLabel
+            || a.stateLabel != b.stateLabel || a.kind != b.kind || a.tone != b.tone
+            || a.placement != b.placement || a.quality != b.quality
+            || a.supported != b.supported || a.available != b.available || a.value != b.value
+            || a.unavailableReason != b.unavailableReason)
+            return false;
+    }
+    return true;
+}
 
 std::string contextErrorMessage(const GraphicsFrameError error)
 {
@@ -541,6 +582,10 @@ FramegrabberSourceController::FramegrabberSourceController(
 
 FramegrabberSourceController::~FramegrabberSourceController()
 {
+    {
+        std::lock_guard<std::mutex> lock(_panelObservationMutex);
+        _panelObservationListener = nullptr;
+    }
     // The observation thread and accepted tool/parameter work complete before the
     // Framegrabber is released; subscribing listeners never outlive this controller.
     stopObservationThread();
@@ -548,6 +593,205 @@ FramegrabberSourceController::~FramegrabberSourceController()
     _work.waitForFinished();
     stop();
     deregisterCallbacks();
+}
+
+// --- Compact panel observations (Applet/MCF) -----------------------------
+
+std::optional<DeviceObservationSnapshot> FramegrabberSourceController::observationSnapshot() const
+{
+    std::lock_guard<std::mutex> lock(_panelObservationMutex);
+    return _panelObservationCache;
+}
+
+void FramegrabberSourceController::subscribeObservations(Listener listener)
+{
+    std::optional<DeviceObservationSnapshot> current;
+    {
+        std::lock_guard<std::mutex> lock(_panelObservationMutex);
+        _panelObservationListener = listener;
+        current = _panelObservationCache;
+    }
+    if (listener && current) {
+        try {
+            listener(*current);
+        } catch (...) {
+            qWarning().noquote() << "[Framegrabber] Observation consumer callback threw.";
+        }
+    }
+}
+
+void FramegrabberSourceController::publishPanelObservation()
+{
+    const bool opened = _sessionAvailable.load(std::memory_order_acquire)
+        && _backend.isOpened && _backend.isOpened();
+    const std::string connection = opened ? connectionId().toStdString() : std::string{};
+    if (!opened || connection.empty())
+    {
+        clearPanelObservation();
+        return;
+    }
+    const std::string appletPath = _backend.appletPath ? _backend.appletPath() : std::string{};
+    const std::string appletName = _backend.loadedAppletName
+        ? _backend.loadedAppletName() : std::string{};
+    const std::string configurationPath = _backend.configurationPath
+        ? _backend.configurationPath() : std::string{};
+    bool dirty = false;
+    bool baselineUnknown = false;
+    {
+        std::lock_guard<std::mutex> lock(_panelObservationMutex);
+        dirty = _configurationDirty;
+        baselineUnknown = _configurationBaselineUnknown;
+    }
+
+    DeviceObservationEntry applet;
+    applet.id = "applet";
+    applet.label = "Applet";
+    applet.compactLabel = "Applet";
+    applet.kind = DeviceObservationKind::String;
+    applet.placement = DeviceObservationPlacement::Telemetry;
+    applet.tone = DeviceObservationTone::Neutral;
+    applet.supported = true;
+    if (!appletPath.empty())
+    {
+        applet.quality = DeviceObservationQuality::Fresh;
+        applet.available = true;
+        applet.value = boundedObservationPath(appletPath);
+        if (!appletName.empty() && appletName.size() <= deviceObservationLabelLimit)
+            applet.sourceFeature = boundedObservationText(appletName, deviceObservationLabelLimit);
+    }
+    else if (!appletName.empty())
+    {
+        applet.quality = DeviceObservationQuality::Fresh;
+        applet.available = true;
+        applet.value = boundedObservationText(appletName, deviceObservationStringValueLimit);
+    }
+    else
+    {
+        applet.quality = DeviceObservationQuality::Unknown;
+        applet.available = false;
+        applet.value = std::nullopt;
+        applet.stateLabel = "";
+    }
+
+    DeviceObservationEntry configuration;
+    configuration.id = "configuration";
+    configuration.label = "MCF";
+    configuration.compactLabel = "MCF";
+    configuration.kind = DeviceObservationKind::String;
+    configuration.placement = DeviceObservationPlacement::Telemetry;
+    configuration.supported = true;
+    if (baselineUnknown)
+    {
+        configuration.quality = DeviceObservationQuality::Unknown;
+        configuration.available = false;
+        configuration.value = std::nullopt;
+        configuration.stateLabel = "";
+        configuration.tone = DeviceObservationTone::Neutral;
+    }
+    else if (configurationPath.empty())
+    {
+        configuration.quality = DeviceObservationQuality::Fresh;
+        configuration.available = true;
+        configuration.value = std::string{};
+        configuration.stateLabel = "Not loaded";
+        configuration.tone = DeviceObservationTone::Neutral;
+    }
+    else
+    {
+        configuration.quality = DeviceObservationQuality::Fresh;
+        configuration.available = true;
+        configuration.value = boundedObservationPath(configurationPath);
+        configuration.stateLabel = dirty ? "Modified" : "Loaded";
+        configuration.tone = dirty ? DeviceObservationTone::Attention
+                                   : DeviceObservationTone::Neutral;
+    }
+
+    DeviceObservationSnapshot snapshot;
+    snapshot.connectionId = connection;
+    snapshot.observedUnixMs = std::max<std::int64_t>(0, QDateTime::currentMSecsSinceEpoch());
+    snapshot.entries = {std::move(applet), std::move(configuration)};
+
+    Listener listener;
+    DeviceObservationSnapshot committed;
+    {
+        std::lock_guard<std::mutex> lock(_panelObservationMutex);
+        snapshot.sequence = _panelObservationSequence + 1;
+        if (!deviceObservationSnapshotValid(snapshot)) return;
+        if (_panelObservationCache
+            && _panelObservationCache->connectionId == snapshot.connectionId
+            && sameObservationEntries(_panelObservationCache->entries, snapshot.entries))
+            return;
+        _panelObservationSequence = snapshot.sequence;
+        _panelObservationCache = snapshot;
+        committed = std::move(snapshot);
+        listener = _panelObservationListener;
+    }
+    if (!listener) return;
+    try {
+        listener(std::move(committed));
+    } catch (...) {
+        qWarning().noquote() << "[Framegrabber] Observation consumer callback threw.";
+    }
+}
+
+void FramegrabberSourceController::clearPanelObservation()
+{
+    Listener listener;
+    DeviceObservationSnapshot cleared;
+    {
+        std::lock_guard<std::mutex> lock(_panelObservationMutex);
+        if (_panelObservationSequence == 0)
+        {
+            _panelObservationCache.reset();
+            return;
+        }
+        if (_panelObservationCache && _panelObservationCache->connectionId.empty()
+            && _panelObservationCache->entries.empty())
+            return;
+        cleared.sequence = ++_panelObservationSequence;
+        cleared.observedUnixMs = std::max<std::int64_t>(0, QDateTime::currentMSecsSinceEpoch());
+        _panelObservationCache = cleared;
+        listener = _panelObservationListener;
+    }
+    if (!listener) return;
+    try {
+        listener(std::move(cleared));
+    } catch (...) {
+        qWarning().noquote() << "[Framegrabber] Observation consumer callback threw.";
+    }
+}
+
+void FramegrabberSourceController::resetConfigurationTracking(const bool baselineUnknown)
+{
+    std::lock_guard<std::mutex> lock(_panelObservationMutex);
+    _configurationDirty = false;
+    _configurationBaselineUnknown = baselineUnknown;
+}
+
+void FramegrabberSourceController::markConfigurationModified()
+{
+    const bool eligible = _sessionAvailable.load(std::memory_order_acquire)
+        && _backend.isOpened && _backend.isOpened()
+        && _backend.configurationPath && !_backend.configurationPath().empty();
+    if (eligible)
+    {
+        std::lock_guard<std::mutex> lock(_panelObservationMutex);
+        _configurationDirty = true;
+    }
+    publishPanelObservation();
+}
+
+void FramegrabberSourceController::markConfigurationBaselineUnknown()
+{
+    const bool eligible = _sessionAvailable.load(std::memory_order_acquire)
+        && _backend.isOpened && _backend.isOpened()
+        && _backend.configurationPath && !_backend.configurationPath().empty();
+    if (eligible)
+    {
+        std::lock_guard<std::mutex> lock(_panelObservationMutex);
+        _configurationBaselineUnknown = true;
+    }
+    publishPanelObservation();
 }
 
 void FramegrabberSourceController::bindBackend()
@@ -762,11 +1006,34 @@ void FramegrabberSourceController::registerCallbacks()
                 {
                     if (guard) guard->publishSourceDescriptors();
                 }, Qt::QueuedConnection);
+                QMetaObject::invokeMethod(this, [guard]
+                {
+                    if (guard)
+                    {
+                        guard->resetConfigurationTracking();
+                        guard->publishPanelObservation();
+                    }
+                }, Qt::QueuedConnection);
                 wakeObservation(false);
             }
-            else if (status == Framegrabber::ConnectionStatus
-                     || status == Framegrabber::ConfigurationStatus)
+            else if (status == Framegrabber::ConnectionStatus)
             {
+                QMetaObject::invokeMethod(this, [guard]
+                {
+                    if (guard)
+                    {
+                        guard->resetConfigurationTracking();
+                        guard->clearPanelObservation();
+                    }
+                }, Qt::QueuedConnection);
+                wakeObservation(false);
+            }
+            else if (status == Framegrabber::ConfigurationStatus && guard)
+            {
+                QMetaObject::invokeMethod(this, [guard]
+                {
+                    if (guard) guard->publishPanelObservation();
+                }, Qt::QueuedConnection);
                 wakeObservation(false);
             }
         });
@@ -778,6 +1045,12 @@ void FramegrabberSourceController::registerCallbacks()
         {
             wakeObservation(false);
         });
+
+    if (_backend.isOpened && _backend.isOpened())
+    {
+        resetConfigurationTracking();
+        publishPanelObservation();
+    }
 }
 
 void FramegrabberSourceController::beginImageRejectionRun(const bool single)
@@ -1221,8 +1494,11 @@ ApiResult<void> FramegrabberSourceController::admitControl(
     if (!_backend.tryBeginControl || !_backend.tryBeginControl())
         return Admission::failure(ApiErrorCode::Busy, "Another frame grabber control operation is active.");
 
+    const std::string previousConfigurationPath = _backend.configurationPath
+        ? _backend.configurationPath() : std::string{};
     Backend* const backend = &_backend;
     _work = QtConcurrent::run([this, backend, name, arguments, boardName, deliver,
+                               previousConfigurationPath,
                                progress = std::move(progress)] {
         // Results are copied after the gate is released, so they report the settled state.
         enum class Payload { State, Applets, Cameras, None };
@@ -1384,6 +1660,41 @@ ApiResult<void> FramegrabberSourceController::admitControl(
                     loadMessage(name, arguments.value("configuration").toString()), 1, 1, false});
         }
         if (backend->endControl) backend->endControl();
+        if (!failure)
+        {
+            if (name == QLatin1String("framegrabber.applet-load")
+                || name == QLatin1String("framegrabber.applet-load-file")
+                || name == QLatin1String("framegrabber.configuration-load")
+                || name == QLatin1String("framegrabber.configuration-save"))
+            {
+                resetConfigurationTracking();
+                publishPanelObservation();
+            }
+            else if (name == kDisconnect)
+            {
+                resetConfigurationTracking();
+                clearPanelObservation();
+            }
+        }
+        else if (name == QLatin1String("framegrabber.configuration-load"))
+        {
+            // Publish the actual backend state after a failed load: a clean
+            // rollback kept the previous configuration, a changed path is an
+            // uncertain baseline. A failed save below never resets dirty.
+            if (backend->isOpened && backend->isOpened())
+            {
+                const std::string actualPath = backend->configurationPath
+                    ? backend->configurationPath() : std::string{};
+                if (actualPath != previousConfigurationPath)
+                    markConfigurationBaselineUnknown();
+                else
+                    publishPanelObservation();
+            }
+        }
+        else if (name == QLatin1String("framegrabber.configuration-save"))
+        {
+            publishPanelObservation();
+        }
         if (!failure
             && (name == QLatin1String("framegrabber.applet-load")
                 || name == QLatin1String("framegrabber.applet-load-file")
@@ -1591,6 +1902,11 @@ DeviceConnectionResult FramegrabberSourceController::requestConnect(std::string 
                 "Unexpected frame grabber opening failure.", DeviceConnectionEffect::Unknown, std::nullopt};
         }
         if (backend->endControl) backend->endControl();
+        if (result.effect == DeviceConnectionEffect::Applied)
+        {
+            resetConfigurationTracking();
+            publishPanelObservation();
+        }
         wakeObservation(true);
         completeConnection(completion, std::move(result));
     });

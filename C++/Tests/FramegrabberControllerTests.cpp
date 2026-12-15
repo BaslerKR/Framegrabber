@@ -47,6 +47,7 @@ private slots:
     void cameraRefreshReplacesTheCachedFeatureTree();
     void notificationQueueOverflowsToResync();
     void terminalChangeFollowsInitialSnapshot();
+    void publishesAppletAndConfigurationObservationsAndDirtyState();
     void samplesImageRejectionsPerSourceAndRun();
 };
 
@@ -1655,6 +1656,219 @@ void FramegrabberControllerTests::samplesImageRejectionsPerSourceAndRun()
     Access::reportImageRejection(controller, image, 2U, truncated);
     Access::reportImageRejection(controller, image, 2U, truncated);
     QCOMPARE(imageRejections.size(), std::size_t{8});
+}
+
+void FramegrabberControllerTests::publishesAppletAndConfigurationObservationsAndDirtyState()
+{
+    FramegrabberTestBackend fake;
+    FramegrabberSourceController controller(nullptr);
+    FramegrabberControllerTestAccess::install(controller, fake);
+    {
+        std::lock_guard<std::mutex> lock(fake.state.mutex);
+        fake.state.acceptAnyConfiguration = true;
+    }
+
+    struct ToolRun
+    {
+        std::optional<ApiResult<void>> admission;
+        std::optional<ApiResult<QJsonValue>> result;
+    };
+    const auto invoke = [&controller](const QString& name, QJsonObject arguments) {
+        ToolRun run;
+        Sink<ApiResult<QJsonValue>> sink;
+        run.admission = controller.requestTool(name, 1, std::move(arguments), sink.completion());
+        if (run.admission->succeeded() && sink.wait()) run.result = sink.take();
+        return run;
+    };
+    const auto inventory = [&controller] {
+        Sink<DeviceParameterInventory> sink;
+        const auto admission = controller.requestParameters(sink.completion());
+        if (admission.error != DeviceParameterError::None) return DeviceParameterInventory{admission};
+        if (!sink.wait()) return DeviceParameterInventory{};
+        return sink.take();
+    };
+    const auto write = [&controller](DeviceParameterTarget target, DeviceParameterValue value,
+                                     std::optional<std::uint64_t> revision) {
+        Sink<DeviceParameterResult> sink;
+        const auto admission = controller.requestWriteParameter(std::move(target),
+            std::move(value), revision, sink.completion());
+        if (admission.error != DeviceParameterError::None) return DeviceParameterResult{};
+        if (!sink.wait()) return DeviceParameterResult{};
+        return sink.take();
+    };
+    const auto entryOf = [](const DeviceObservationSnapshot& snapshot, const char* id) {
+        for (const auto& entry : snapshot.entries)
+            if (entry.id == id) return &entry;
+        return static_cast<const DeviceObservationEntry*>(nullptr);
+    };
+    const auto stringOf = [](const DeviceObservationEntry& entry) {
+        return std::get<std::string>(*entry.value);
+    };
+
+    QVERIFY(!controller.observationSnapshot().has_value());
+
+    const auto outcome = connectBoard(controller);
+    QVERIFY2(outcome.error.isEmpty(), qPrintable(outcome.error));
+    auto snapshot = controller.observationSnapshot();
+    QVERIFY(snapshot.has_value());
+    QVERIFY(deviceObservationSnapshotValid(*snapshot));
+    QCOMPARE(snapshot->connectionId, outcome.result.state->connectionId);
+    const auto* applet = entryOf(*snapshot, "applet");
+    QVERIFY(applet != nullptr);
+    QCOMPARE(applet->quality, DeviceObservationQuality::Fresh);
+    QVERIFY(applet->available);
+    QCOMPARE(stringOf(*applet), std::string("C:/applets/Acquisition.hap"));
+    QCOMPARE(applet->sourceFeature, std::string("Acquisition"));
+    const auto* configuration = entryOf(*snapshot, "configuration");
+    QVERIFY(configuration != nullptr);
+    QCOMPARE(configuration->stateLabel, std::string("Not loaded"));
+    QCOMPARE(stringOf(*configuration), std::string());
+    QCOMPARE(configuration->tone, DeviceObservationTone::Neutral);
+    std::uint64_t lastSequence = snapshot->sequence;
+    QVERIFY(lastSequence > 0);
+
+    const auto freshWidth = [&inventory](const char* scope) {
+        const auto parameters = inventory();
+        const auto* located = findParameter(parameters.parameters, scope, "Width");
+        return located != nullptr ? std::optional<DeviceParameterDescriptor>(*located)
+                                  : std::optional<DeviceParameterDescriptor>{};
+    };
+
+    // A camera-scope write never marks the (not yet loaded) configuration.
+    const auto cameraWidth = freshWidth("Camera:cxp:0");
+    QVERIFY(cameraWidth.has_value());
+    const auto cameraWritten = write(cameraWidth->target, std::int64_t(640), cameraWidth->revision);
+    QCOMPARE(cameraWritten.error, DeviceParameterError::None);
+    QCOMPARE(cameraWritten.effect, DeviceParameterEffect::Applied);
+    snapshot = controller.observationSnapshot();
+    configuration = entryOf(*snapshot, "configuration");
+    QVERIFY(configuration != nullptr);
+    QCOMPARE(configuration->stateLabel, std::string("Not loaded"));
+
+    // Loading the MCF publishes the clean loaded state.
+    auto load = invoke(QStringLiteral("framegrabber.configuration-load"),
+        QJsonObject{{QStringLiteral("configuration"), QStringLiteral("synthetic.mcf")},
+                    {QStringLiteral("board"), QStringLiteral("Test Board (SN1)")},
+                    {QStringLiteral("connectionId"), QString::fromStdString(snapshot->connectionId)}});
+    QVERIFY2(load.admission->succeeded(), load.admission->error()
+        ? qPrintable(load.admission->error()->message) : "");
+    QVERIFY(load.result.has_value());
+    QVERIFY2(load.result->succeeded(), load.result->error()
+        ? qPrintable(load.result->error()->message) : "");
+    snapshot = controller.observationSnapshot();
+    QVERIFY(snapshot.has_value());
+    QVERIFY(deviceObservationSnapshotValid(*snapshot));
+    QVERIFY(snapshot->sequence > lastSequence);
+    lastSequence = snapshot->sequence;
+    configuration = entryOf(*snapshot, "configuration");
+    QVERIFY(configuration != nullptr);
+    QCOMPARE(stringOf(*configuration), std::string("synthetic.mcf"));
+    QCOMPARE(configuration->stateLabel, std::string("Loaded"));
+    QCOMPARE(configuration->tone, DeviceObservationTone::Neutral);
+
+    // A rejected Applet-scope write (out of range, never dispatched) keeps it clean.
+    const auto appletWidth = freshWidth("Applet:0");
+    QVERIFY(appletWidth.has_value());
+    const auto rejected = write(appletWidth->target, std::int64_t(70000), appletWidth->revision);
+    QVERIFY(rejected.error != DeviceParameterError::None);
+    snapshot = controller.observationSnapshot();
+    configuration = entryOf(*snapshot, "configuration");
+    QVERIFY(configuration != nullptr);
+    QCOMPARE(configuration->stateLabel, std::string("Loaded"));
+
+    // A camera-scope write while clean also keeps it clean.
+    const auto cameraWidthAgain = freshWidth("Camera:cxp:0");
+    QVERIFY(cameraWidthAgain.has_value());
+    const auto cameraWrittenAgain = write(cameraWidthAgain->target, std::int64_t(1280),
+                                          cameraWidthAgain->revision);
+    QCOMPARE(cameraWrittenAgain.error, DeviceParameterError::None);
+    QCOMPARE(cameraWrittenAgain.effect, DeviceParameterEffect::Applied);
+    snapshot = controller.observationSnapshot();
+    configuration = entryOf(*snapshot, "configuration");
+    QVERIFY(configuration != nullptr);
+    QCOMPARE(configuration->stateLabel, std::string("Loaded"));
+
+    // An applied Applet-scope write marks the configuration modified.
+    const auto appletWidthAgain = freshWidth("Applet:0");
+    QVERIFY(appletWidthAgain.has_value());
+    const auto applied = write(appletWidthAgain->target, std::int64_t(800),
+                               appletWidthAgain->revision);
+    QCOMPARE(applied.error, DeviceParameterError::None);
+    QCOMPARE(applied.effect, DeviceParameterEffect::Applied);
+    snapshot = controller.observationSnapshot();
+    QVERIFY(snapshot.has_value());
+    QVERIFY(deviceObservationSnapshotValid(*snapshot));
+    QVERIFY(snapshot->sequence > lastSequence);
+    lastSequence = snapshot->sequence;
+    configuration = entryOf(*snapshot, "configuration");
+    QVERIFY(configuration != nullptr);
+    QCOMPARE(configuration->stateLabel, std::string("Modified"));
+    QCOMPARE(configuration->tone, DeviceObservationTone::Attention);
+
+    // A failed save keeps the modified state; a successful save clears it.
+    {
+        std::lock_guard<std::mutex> lock(fake.state.mutex);
+        fake.state.failSaveConfiguration = true;
+    }
+    auto failedSave = invoke(QStringLiteral("framegrabber.configuration-save"),
+        QJsonObject{{QStringLiteral("configuration"), QStringLiteral("synthetic.mcf")},
+                    {QStringLiteral("connectionId"), QString::fromStdString(snapshot->connectionId)}});
+    QVERIFY(failedSave.result.has_value());
+    QVERIFY(!failedSave.result->succeeded());
+    snapshot = controller.observationSnapshot();
+    configuration = entryOf(*snapshot, "configuration");
+    QVERIFY(configuration != nullptr);
+    QCOMPARE(configuration->stateLabel, std::string("Modified"));
+    QCOMPARE(configuration->tone, DeviceObservationTone::Attention);
+
+    {
+        std::lock_guard<std::mutex> lock(fake.state.mutex);
+        fake.state.failSaveConfiguration = false;
+    }
+    auto saved = invoke(QStringLiteral("framegrabber.configuration-save"),
+        QJsonObject{{QStringLiteral("configuration"), QStringLiteral("synthetic.mcf")},
+                    {QStringLiteral("connectionId"), QString::fromStdString(snapshot->connectionId)}});
+    QVERIFY(saved.result.has_value());
+    QVERIFY2(saved.result->succeeded(), saved.result->error()
+        ? qPrintable(saved.result->error()->message) : "");
+    snapshot = controller.observationSnapshot();
+    configuration = entryOf(*snapshot, "configuration");
+    QVERIFY(configuration != nullptr);
+    QCOMPARE(configuration->stateLabel, std::string("Loaded"));
+    QCOMPARE(configuration->tone, DeviceObservationTone::Neutral);
+
+    // Loading another applet replaces the configuration with Not loaded.
+    auto appletLoad = invoke(QStringLiteral("framegrabber.applet-load"),
+        QJsonObject{{QStringLiteral("applet"), QStringLiteral("Second")},
+                    {QStringLiteral("connectionId"), QString::fromStdString(snapshot->connectionId)}});
+    QVERIFY2(appletLoad.admission->succeeded(), appletLoad.admission->error()
+        ? qPrintable(appletLoad.admission->error()->message) : "");
+    QVERIFY(appletLoad.result.has_value());
+    QVERIFY2(appletLoad.result->succeeded(), appletLoad.result->error()
+        ? qPrintable(appletLoad.result->error()->message) : "");
+    snapshot = controller.observationSnapshot();
+    QVERIFY(snapshot.has_value());
+    applet = entryOf(*snapshot, "applet");
+    QVERIFY(applet != nullptr);
+    QCOMPARE(stringOf(*applet), std::string("C:/applets/Second.hap"));
+    QCOMPARE(applet->sourceFeature, std::string("Second"));
+    configuration = entryOf(*snapshot, "configuration");
+    QVERIFY(configuration != nullptr);
+    QCOMPARE(configuration->stateLabel, std::string("Not loaded"));
+    QVERIFY(snapshot->sequence > lastSequence);
+    lastSequence = snapshot->sequence;
+
+    // Disconnect publishes the cleared snapshot at a strictly newer sequence.
+    Sink<DeviceConnectionResult> disconnected;
+    QCOMPARE(controller.requestDisconnect(snapshot->connectionId, disconnected.completion()).error,
+             DeviceConnectionError::None);
+    QVERIFY(disconnected.wait());
+    snapshot = controller.observationSnapshot();
+    QVERIFY(snapshot.has_value());
+    QVERIFY(deviceObservationSnapshotValid(*snapshot));
+    QVERIFY(snapshot->connectionId.empty());
+    QVERIFY(snapshot->entries.empty());
+    QVERIFY(snapshot->sequence > lastSequence);
 }
 
 QTEST_GUILESS_MAIN(FramegrabberControllerTests)
