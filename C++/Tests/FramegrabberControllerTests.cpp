@@ -20,6 +20,7 @@
 #include <limits>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -232,10 +233,34 @@ void FramegrabberControllerTests::refusedFrameIsDroppedAndLaterFramePublishes()
     QCOMPARE(gate.calls, 1);
     QCOMPARE(delivered, 1);
 
-    // The refusal did not stop the run: a new start is accepted and the capture transaction stays installed.
+    // Even though a new run has installed its slot, a throwing Live grab must revoke it.
     controller.stop();
+    {
+        std::lock_guard<std::mutex> lock(fake.state.mutex);
+        fake.state.failLiveGrab = true;
+    }
+    QVERIFY_THROWS_EXCEPTION(std::runtime_error, controller.start());
+    const auto failedSlot = FramegrabberDetail::CaptureTransactionAccess::snapshot(grabber);
+    QVERIFY(failedSlot && failedSlot->fn && failedSlot != slot);
+    const int callsBeforeRestart = source->calls.load();
+    QCOMPARE(failedSlot->fn(descriptor, gate), FramegrabberDetail::CaptureTransactionOutcome::AbortedStop);
+    QCOMPARE(source->calls.load(), callsBeforeRestart);
+    QCOMPARE(gate.calls, 1);
+    QCOMPARE(delivered, 1);
+
+    // The stale callback stays revoked after restart; the replacement can deliver.
+    {
+        std::lock_guard<std::mutex> lock(fake.state.mutex);
+        fake.state.failLiveGrab = false;
+    }
     controller.start();
-    QVERIFY(FramegrabberDetail::CaptureTransactionAccess::snapshot(grabber));
+    const auto restartedSlot = FramegrabberDetail::CaptureTransactionAccess::snapshot(grabber);
+    QVERIFY(restartedSlot && restartedSlot->fn && restartedSlot != failedSlot);
+    QCOMPARE(failedSlot->fn(descriptor, gate), FramegrabberDetail::CaptureTransactionOutcome::AbortedStop);
+    QCOMPARE(restartedSlot->fn(descriptor, gate), FramegrabberDetail::CaptureTransactionOutcome::Delivered);
+    QCOMPARE(source->calls.load(), callsBeforeRestart + 1);
+    QCOMPARE(gate.calls, 2);
+    QCOMPARE(delivered, 2);
     controller.stop();
 }
 

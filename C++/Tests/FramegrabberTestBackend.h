@@ -8,6 +8,7 @@
 #include <limits>
 #include <map>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -35,6 +36,7 @@ struct FramegrabberTestState
     bool observationEntered = false;
     bool opened = false;
     bool grabbing = false;
+    bool failLiveGrab = false;
     bool control = false;
     std::uint64_t generation = 0;
     int dmaCount = 2;
@@ -446,8 +448,10 @@ struct FramegrabberTestBackend
             std::lock_guard<std::mutex> lock(shared->mutex);
             return Framegrabber::RuntimeDiagnostics{shared->grabbing, 0, 0};
         };
-        result.grab = [shared](std::size_t) {
+        result.grab = [shared](const std::size_t frames) {
             std::lock_guard<std::mutex> lock(shared->mutex);
+            if (frames == 0 && shared->failLiveGrab)
+                throw std::runtime_error("Synthetic Live grab failure.");
             shared->grabbing = true;
         };
         result.stop = [shared] {

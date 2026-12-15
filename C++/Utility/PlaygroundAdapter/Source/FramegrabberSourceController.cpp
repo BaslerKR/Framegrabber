@@ -407,7 +407,6 @@ void FramegrabberSourceController::setFrameContextSource(
         if (nextState)
         {
             standbyRun = std::make_shared<AcquisitionRun>();
-            standbyRun->generation = 0;
             standbyRun->contextState = nextState;
             _activeRun = standbyRun;
         }
@@ -448,9 +447,7 @@ FramegrabberSourceController::beginAcquisitionRun(
         if (_activeRun)
         {
             _activeRun->cancelled.store(true, std::memory_order_release);
-            _activeRun->active.store(false, std::memory_order_release);
         }
-        run->generation = ++_runGeneration;
         run->contextState = state;
         _activeRun = run;
     }
@@ -471,7 +468,6 @@ void FramegrabberSourceController::revokeActiveRun()
     if (run)
     {
         run->cancelled.store(true, std::memory_order_release);
-        run->active.store(false, std::memory_order_release);
     }
     std::lock_guard<std::mutex> streamLock(_streamMutex);
     if (_graphicsStream)
@@ -532,8 +528,8 @@ void FramegrabberSourceController::rebuildGraphicsStream(
         _framegrabber,
         run->contextState->source,
         [this, run](GraphicsFrame&& payload, const unsigned int sourceIndex) {
-            if (!run->active.load(std::memory_order_acquire)
-                || run->cancelled.load(std::memory_order_acquire))
+            // This is a cancellation checkpoint, not a drain of callbacks already admitted.
+            if (run->cancelled.load(std::memory_order_acquire))
             {
                 return;
             }
@@ -947,7 +943,6 @@ void FramegrabberSourceController::start()
         catch (...)
         {
             run->cancelled.store(true, std::memory_order_release);
-            run->active.store(false, std::memory_order_release);
             throw;
         }
     }

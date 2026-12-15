@@ -268,8 +268,6 @@ private:
         std::shared_ptr<GraphicsFrameContextSource> source;
     };
     struct AcquisitionRun {
-        std::uint64_t generation = 0;
-        std::atomic<bool> active{true};
         std::atomic<bool> cancelled{false};
         std::shared_ptr<ContextSourceState> contextState;
         std::mutex failureMutex;
@@ -296,7 +294,6 @@ private:
     mutable std::mutex _contextMutex;
     std::shared_ptr<ContextSourceState> _contextSourceState;
     std::shared_ptr<AcquisitionRun> _activeRun;
-    std::uint64_t _runGeneration = 0;
     std::mutex _streamMutex;
     std::unique_ptr<FramegrabberGraphicsFrameStream> _graphicsStream;
     const DeviceImageRejectionSink _imageRejectionSink;
