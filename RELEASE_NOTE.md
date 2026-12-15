@@ -1,5 +1,7 @@
 ## Unreleased
 
+- Avoid a second applet-choice enumeration unless an argument prompt needs it.
+
 - Share numeric limit handling across applet and camera features while preserving the bounds reported by each source.
 
 - Confirm every `Fg_loadConfig` apply (same-applet, init fallback, rollback reinstall) by requiring `FG_OK` plus a clean NULL last-error channel sampled immediately before and after the call, so a split result that the SDK records as a fault (SDK 5.11.10 `FG_INVALID_CONFIGFILE`) fails instead of establishing the configuration association, and a non-zero value already present before the call is reported separately as unconfirmed; an unverified rollback reopens the previous applet without assigning its configuration. The hardware smoke MCF branch now asserts a differing saved value with a verified pre-load reset, direct-write restoration, and distinct exit codes for false-success mismatch, unconfirmed load refusal, readback failure and restore failure.

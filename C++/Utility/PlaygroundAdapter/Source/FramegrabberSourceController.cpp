@@ -1409,6 +1409,7 @@ ApiResult<void> FramegrabberSourceController::requestToolInternal(
             // F3: an MCF whose applet is not installed offers only installed applets.
             if (!configured.empty() && catalogApplet(_backend, configured).empty())
             {
+                const QStringList options = appletOptions(_backend);
                 if (options.isEmpty())
                     return Admission::failure(ApiErrorCode::PermissionDenied,
                         "The configuration does not reference an applet listed by framegrabber.applets; refresh the catalog first.");

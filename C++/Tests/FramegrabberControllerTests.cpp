@@ -502,7 +502,7 @@ void FramegrabberControllerTests::typedArgumentRequiredPrompts()
     QVERIFY(state.admission->succeeded());
     QVERIFY(state.result.has_value());
     QVERIFY(state.result->succeeded());
-    QCOMPARE(catalogReads() - beforeState, 1); // Tool schema only, no prompt options.
+    QVERIFY(catalogReads() - beforeState <= 1); // At most the schema read, no prompt options.
 
     // A session without a connected board refuses before asking for a prompt argument.
     auto boardless = invoke("framegrabber.applet-load", QJsonObject{});
@@ -547,14 +547,33 @@ void FramegrabberControllerTests::typedArgumentRequiredPrompts()
     QCOMPARE(file.result->error()->details.value("argumentRequired").toObject()
         .value("format").toString(), QStringLiteral("file-open"));
 
-    auto mcf = invoke("framegrabber.configuration-load",
-        QJsonObject{{"board", "Test Board (SN1)"}, {"configuration", "outside.mcf"}});
+    const QJsonObject outsideMcf{{"board", "Test Board (SN1)"}, {"configuration", "outside.mcf"}};
+    auto mcf = invoke("framegrabber.configuration-load", outsideMcf);
     QVERIFY(mcf.admission->succeeded());
     QVERIFY(mcf.result.has_value());
     QVERIFY(!mcf.result->succeeded());
     QCOMPARE(mcf.result->error()->code, ApiErrorCode::ArgumentRequired);
-    QCOMPARE(mcf.result->error()->details.value("argumentRequired").toObject()
-        .value("argument").toString(), QStringLiteral("applet"));
+    const auto mcfPrompt = mcf.result->error()->details.value("argumentRequired").toObject();
+    QCOMPARE(mcfPrompt.value("argument").toString(), QStringLiteral("applet"));
+    QCOMPARE(mcfPrompt.value("format").toString(), QStringLiteral("enum"));
+    const auto mcfOptions = mcfPrompt.value("options").toArray();
+    QVERIFY(mcfOptions.contains(QStringLiteral("Acquisition")));
+
+    // Without an installed alternative, refuse admission instead of offering an empty enum.
+    std::vector<Framegrabber::AppletInfo> catalog;
+    {
+        std::lock_guard<std::mutex> lock(fake.state.mutex);
+        QVERIFY(!mcfOptions.contains(QString::fromStdString(fake.state.outsideMcfApplet)));
+        catalog.swap(fake.state.catalog);
+    }
+    auto denied = invoke("framegrabber.configuration-load", outsideMcf);
+    QVERIFY(!denied.admission->succeeded());
+    QCOMPARE(denied.admission->error()->code, ApiErrorCode::PermissionDenied);
+    {
+        std::lock_guard<std::mutex> lock(fake.state.mutex);
+        QVERIFY(!fake.state.opened);
+        catalog.swap(fake.state.catalog);
+    }
 
     auto load = invoke("framegrabber.applet-load",
         QJsonObject{{"board", "Test Board (SN1)"}, {"applet", "Acquisition"}});
