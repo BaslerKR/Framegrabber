@@ -2,7 +2,7 @@
 
 #include "FramegrabberCaptureTransaction.h"
 #include "Utility/PlaygroundAdapter/FramegrabberGraphicsFrameStream.h"
-#include "DeviceRuntime/Contract/SessionFrame.h"
+#include "DeviceRuntime/Contract/DeviceFrame.h"
 
 #include <QDateTime>
 #include <QDebug>
@@ -534,7 +534,7 @@ void FramegrabberSourceController::rebuildGraphicsStream(
                 return;
             }
             if (!_frameConsumer) return;
-            SessionFrame frame;
+            DeviceFrame frame;
             frame.payload = std::move(payload);
             frame.frameSeq = frame.payload.metadata().frameIndex;
             _frameConsumer(std::move(frame), sourceIndex);

@@ -207,7 +207,7 @@ void FramegrabberControllerTests::refusedFrameIsDroppedAndLaterFramePublishes()
     QVERIFY2(connection.error.isEmpty(), qPrintable(connection.error));
     auto source = std::make_shared<Switchable>();
     int delivered = 0;
-    controller.setFrameConsumer([&delivered](SessionFrame&&, unsigned) { ++delivered; });
+    controller.setFrameConsumer([&delivered](DeviceFrame&&, unsigned) { ++delivered; });
     controller.setFrameContextSource(source);
     controller.start();
     auto slot = FramegrabberDetail::CaptureTransactionAccess::snapshot(grabber);
@@ -290,7 +290,7 @@ void FramegrabberControllerTests::singleCompletesPromptlyWithTheRefusalReason()
         const auto connection = connectBoard(controller);
         QVERIFY2(connection.error.isEmpty(), qPrintable(connection.error));
         QVERIFY(connection.result.state.has_value());
-        controller.setFrameConsumer([](SessionFrame&&, unsigned) {});
+        controller.setFrameConsumer([](DeviceFrame&&, unsigned) {});
         controller.setFrameContextSource(std::make_shared<Refusing>(item.error));
 
         Sink<DeviceConnectionResult> single;
