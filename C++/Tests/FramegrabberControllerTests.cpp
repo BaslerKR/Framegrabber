@@ -15,9 +15,11 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -50,6 +52,8 @@ private slots:
     void terminalChangeFollowsInitialSnapshot();
     void publishesAppletAndConfigurationObservationsAndDirtyState();
     void failedConfigurationLoadRollbackPublishesUnknownBaseline();
+    void frameConsumerClearRetainsEnteredInvocation();
+    void frameConsumerReplacementOverlapsInFlightInvocation();
     void samplesImageRejectionsPerSourceAndRun();
 };
 
@@ -151,6 +155,108 @@ const DeviceParameterDescriptor* findParameter(
     for (const auto& parameter : parameters)
         if (parameter.target.scope == scope && parameter.target.name == name) return &parameter;
     return nullptr;
+}
+
+struct LifetimeSentinel {
+    explicit LifetimeSentinel(std::atomic<int>* ended) noexcept : ended(ended) {}
+    ~LifetimeSentinel() { ended->fetch_add(1, std::memory_order_relaxed); }
+    std::atomic<int>* ended;
+};
+
+bool waitUntil(const std::function<bool()>& ready, const std::chrono::milliseconds limit)
+{
+    const auto deadline = std::chrono::steady_clock::now() + limit;
+    while (!ready()) {
+        if (std::chrono::steady_clock::now() >= deadline) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return true;
+}
+
+/**
+ * @brief Runs consumer lifetime probes through external references.
+ * @note After a reentrant clear or an overlapping replacement, the baseline destroys the
+ *       closure while it is still executing. The helper only accesses its own external state
+ *       after that point, so the probe never reads a destroyed capture.
+ */
+class CallbackLifetimeProbe {
+public:
+    enum class OldAction { ClearReentrantly, BlockUntilReleased };
+
+    void oldConsumer()
+    {
+        oldCalls.fetch_add(1, std::memory_order_relaxed);
+        if (oldAction == OldAction::ClearReentrantly) {
+            if (controller) controller->setFrameConsumer({});
+            aliveAfterReentrantClear.store(!oldSentinel.expired(), std::memory_order_release);
+            return;
+        }
+        std::unique_lock<std::mutex> lock(mutex);
+        entered = true;
+        condition.notify_all();
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        if (!condition.wait_until(lock, deadline, [this] { return released; })) timedOut = true;
+    }
+
+    void newConsumer(const unsigned sourceIndex)
+    {
+        lastSourceIndex.store(sourceIndex, std::memory_order_relaxed);
+        newCalls.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    bool waitEntered(const std::chrono::milliseconds limit)
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        return condition.wait_for(lock, limit, [this] { return entered; });
+    }
+
+    void release()
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        released = true;
+        condition.notify_all();
+    }
+
+    OldAction oldAction = OldAction::ClearReentrantly;
+    FramegrabberSourceController* controller = nullptr;
+    std::weak_ptr<LifetimeSentinel> oldSentinel;
+    std::atomic<int> oldLifetimeEnds{0};
+    std::atomic<int> oldCalls{0};
+    std::atomic<int> newCalls{0};
+    std::atomic<unsigned> lastSourceIndex{0U};
+    std::atomic<bool> aliveAfterReentrantClear{false};
+    std::mutex mutex;
+    std::condition_variable condition;
+    bool entered = false;
+    bool released = false;
+    bool timedOut = false;
+};
+
+struct ReadyContextSource final : GraphicsFrameContextSource {
+    GraphicsResult<GraphicsFrameContext> beginFrame(std::size_t) noexcept override {
+        return GraphicsFrameContext::local();
+    }
+};
+
+struct AcceptingCopyGate final : FramegrabberDetail::CaptureCopyGate {
+    bool copyAndVerify(std::uint8_t* destination,
+                       const FramegrabberDetail::CaptureCopyPlan& plan) noexcept override {
+        std::fill_n(destination, plan.capacity, std::uint8_t{7});
+        return true;
+    }
+};
+
+FramegrabberDetail::CaptureFrameDescriptor captureDescriptor(const unsigned int dmaIndex)
+{
+    FramegrabberDetail::CaptureFrameDescriptor descriptor;
+    descriptor.size = 4;
+    descriptor.width = 2;
+    descriptor.height = 2;
+    descriptor.stride = 2;
+    descriptor.bitsPerPixel = 8;
+    descriptor.pixelFormat = Framegrabber::PixelFormat::Mono8;
+    descriptor.dmaIndex = dmaIndex;
+    return descriptor;
 }
 
 /** @brief The narrow SDK path is local 8-bit on Windows and UTF-8 elsewhere. */
@@ -261,6 +367,130 @@ void FramegrabberControllerTests::refusedFrameIsDroppedAndLaterFramePublishes()
     QCOMPARE(source->calls.load(), callsBeforeRestart + 1);
     QCOMPARE(gate.calls, 2);
     QCOMPARE(delivered, 2);
+    controller.stop();
+}
+
+void FramegrabberControllerTests::frameConsumerClearRetainsEnteredInvocation()
+{
+    CallbackLifetimeProbe probe;
+    Framegrabber grabber(nullptr);
+    FramegrabberTestBackend fake;
+    FramegrabberSourceController controller(&grabber);
+    FramegrabberControllerTestAccess::install(controller, fake);
+    const auto connection = connectBoard(controller);
+    QVERIFY2(connection.error.isEmpty(), qPrintable(connection.error));
+    probe.oldAction = CallbackLifetimeProbe::OldAction::ClearReentrantly;
+    probe.controller = &controller;
+    auto sentinel = std::make_shared<LifetimeSentinel>(&probe.oldLifetimeEnds);
+    probe.oldSentinel = sentinel;
+    controller.setFrameConsumer([&probe, sentinel](DeviceFrame&&, unsigned) {
+        (void)sentinel;
+        probe.oldConsumer();
+    });
+    sentinel.reset();
+    QVERIFY(!probe.oldSentinel.expired());
+    controller.setFrameContextSource(std::make_shared<ReadyContextSource>());
+    controller.start();
+    auto slot = FramegrabberDetail::CaptureTransactionAccess::snapshot(grabber);
+    QVERIFY(slot && slot->fn);
+    AcceptingCopyGate gate;
+    const auto descriptor = captureDescriptor(1U);
+
+    QCOMPARE(slot->fn(descriptor, gate), FramegrabberDetail::CaptureTransactionOutcome::Delivered);
+    QCOMPARE(probe.oldCalls.load(), 1);
+    QVERIFY2(probe.aliveAfterReentrantClear.load(),
+        "A reentrant clear destroyed the entered consumer's captures before it returned.");
+    QVERIFY(probe.oldSentinel.expired());
+    QCOMPARE(probe.oldLifetimeEnds.load(), 1);
+
+    // The cleared slot delivers nothing until a replacement is installed.
+    QCOMPARE(slot->fn(descriptor, gate), FramegrabberDetail::CaptureTransactionOutcome::Delivered);
+    QCOMPARE(probe.oldCalls.load(), 1);
+    controller.setFrameConsumer([&probe](DeviceFrame&&, unsigned sourceIndex) {
+        probe.newConsumer(sourceIndex);
+    });
+    QCOMPARE(slot->fn(descriptor, gate), FramegrabberDetail::CaptureTransactionOutcome::Delivered);
+    QCOMPARE(probe.oldCalls.load(), 1);
+    QCOMPARE(probe.newCalls.load(), 1);
+    QCOMPARE(probe.lastSourceIndex.load(), descriptor.dmaIndex);
+
+    controller.stop();
+}
+
+void FramegrabberControllerTests::frameConsumerReplacementOverlapsInFlightInvocation()
+{
+    CallbackLifetimeProbe probe;
+    Framegrabber grabber(nullptr);
+    FramegrabberTestBackend fake;
+    FramegrabberSourceController controller(&grabber);
+    FramegrabberControllerTestAccess::install(controller, fake);
+    const auto connection = connectBoard(controller);
+    QVERIFY2(connection.error.isEmpty(), qPrintable(connection.error));
+    probe.oldAction = CallbackLifetimeProbe::OldAction::BlockUntilReleased;
+    auto sentinel = std::make_shared<LifetimeSentinel>(&probe.oldLifetimeEnds);
+    probe.oldSentinel = sentinel;
+    controller.setFrameConsumer([&probe, sentinel](DeviceFrame&&, unsigned) {
+        (void)sentinel;
+        probe.oldConsumer();
+    });
+    sentinel.reset();
+    QVERIFY(!probe.oldSentinel.expired());
+    controller.setFrameContextSource(std::make_shared<ReadyContextSource>());
+    controller.start();
+    auto slot = FramegrabberDetail::CaptureTransactionAccess::snapshot(grabber);
+    QVERIFY(slot && slot->fn);
+    AcceptingCopyGate gate;
+    const auto descriptor = captureDescriptor(1U);
+
+    std::thread inFlight([slot, descriptor, &gate] {
+        (void)slot->fn(descriptor, gate);
+    });
+    const bool entered = probe.waitEntered(std::chrono::milliseconds(5000));
+    std::atomic<bool> setterDone{false};
+    std::thread setter;
+    bool setterReturned = false;
+    bool aliveBeforeRelease = false;
+    bool replacedDuringOverlap = false;
+    if (entered) {
+        setter = std::thread([&controller, &probe, &setterDone] {
+            controller.setFrameConsumer([&probe](DeviceFrame&& frame, unsigned sourceIndex) {
+                (void)frame;
+                probe.newConsumer(sourceIndex);
+            });
+            setterDone.store(true, std::memory_order_release);
+        });
+        setterReturned = waitUntil([&setterDone] {
+            return setterDone.load(std::memory_order_acquire);
+        }, std::chrono::milliseconds(2000));
+        aliveBeforeRelease = !probe.oldSentinel.expired();
+        if (setterReturned) {
+            replacedDuringOverlap =
+                slot->fn(descriptor, gate) == FramegrabberDetail::CaptureTransactionOutcome::Delivered
+                && probe.newCalls.load() == 1
+                && probe.oldCalls.load() == 1
+                && probe.lastSourceIndex.load() == descriptor.dmaIndex
+                && !probe.oldSentinel.expired();
+        }
+    }
+    probe.release();
+    if (setter.joinable()) setter.join();
+    if (inFlight.joinable()) inFlight.join();
+
+    QVERIFY2(entered, "The scripted grab never entered the consumer.");
+    QVERIFY2(setterReturned, "setFrameConsumer waited for an in-flight callback.");
+    QVERIFY2(aliveBeforeRelease,
+        "Replacing the consumer destroyed the in-flight invocation's captures.");
+    QVERIFY2(replacedDuringOverlap,
+        "The replacement did not take effect while the old invocation was in flight.");
+    QVERIFY(!probe.timedOut);
+    QCOMPARE(probe.oldCalls.load(), 1);
+    QCOMPARE(probe.newCalls.load(), 1);
+    QVERIFY(probe.oldSentinel.expired());
+    QCOMPARE(probe.oldLifetimeEnds.load(), 1);
+
+    QCOMPARE(slot->fn(descriptor, gate), FramegrabberDetail::CaptureTransactionOutcome::Delivered);
+    QCOMPARE(probe.newCalls.load(), 2);
+    QCOMPARE(probe.oldCalls.load(), 1);
     controller.stop();
 }
 

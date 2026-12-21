@@ -289,7 +289,8 @@ private:
     Framegrabber* _framegrabber = nullptr;
     Backend _backend;
     std::atomic<bool> _sessionAvailable{false};
-    FrameConsumer _frameConsumer;
+    /** @brief Immutable slot atomically snapshotted per frame so replacement never destroys an entered call. */
+    std::shared_ptr<const FrameConsumer> _frameConsumer;
     std::atomic<bool> _isGrabbing{false};
     const QString _instanceId;
 

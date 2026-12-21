@@ -533,11 +533,12 @@ void FramegrabberSourceController::rebuildGraphicsStream(
             {
                 return;
             }
-            if (!_frameConsumer) return;
+            const auto consumer = std::atomic_load(&_frameConsumer);
+            if (!consumer) return;
             DeviceFrame frame;
             frame.payload = std::move(payload);
             frame.frameSeq = frame.payload.metadata().frameIndex;
-            _frameConsumer(std::move(frame), sourceIndex);
+            (*consumer)(std::move(frame), sourceIndex);
         },
         [this](const GraphicsImage& image, const unsigned int dma, const GraphicsImageFailure failure,
                const std::size_t readableBytes) {
@@ -968,7 +969,9 @@ bool FramegrabberSourceController::isGrabbing() const
 
 void FramegrabberSourceController::setFrameConsumer(FrameConsumer consumer)
 {
-    _frameConsumer = std::move(consumer);
+    std::shared_ptr<const FrameConsumer> slot;
+    if (consumer) slot = std::make_shared<const FrameConsumer>(std::move(consumer));
+    std::atomic_store(&_frameConsumer, std::move(slot));
 }
 
 void FramegrabberSourceController::registerCallbacks()
