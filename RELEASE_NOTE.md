@@ -1,5 +1,7 @@
 ## Unreleased
 
+- Deliver the frame payload and producer sequence through DeviceFrame in the device adapter. Retain an active frame callback until it returns when the consumer is cleared or replaced.
+
 - Share immutable camera feature declarations across parameter requests while the XML is unchanged. Each request still checks the current XML and observes live feature values and access gates.
 
 - Use one MCF tracking state for applet writes. An uncertain baseline stays unknown after later writes until the configuration tracking is reset.
