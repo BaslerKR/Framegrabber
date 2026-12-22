@@ -62,7 +62,13 @@ The optional Playground device plugin is a separate MODULE. Enable `FRAMEGRABBER
   in-flight delivery. Observation runs on a module thread with its own pass
   serialization, waits for accepted control work to settle without holding the
   shared gate, and caches camera feature XML only while its content is
-  unchanged so a refresh or camera reconnect replaces the tree.
+  unchanged so a refresh or camera reconnect replaces the tree. Every
+  generation-keyed cache (observations, published descriptors, camera XML,
+  inventory revisions and scope baselines) is bounded to the live connection
+  independently of any notification subscription: a reconnect, applet or
+  configuration replacement retires the obsolete generation and a disconnect
+  clears the caches, while same-generation descriptor and inventory revisions
+  are preserved.
 - **Scoped query.** `FramegrabberSourceController` implements the optional
   read-only `IDeviceParameterQuery/1.0` capability on the same control gate and
   worker path as scalar parameter requests. A query resolves only the requested
@@ -79,7 +85,9 @@ The optional Playground device plugin is a separate MODULE. Enable `FRAMEGRABBER
   applet/camera tree or configuration is replaced, and on reconnect; stale
   continuations are refused instead of splicing snapshots. Scope-order
   baselines are bounded to live scopes and obsolete baselines are retired
-  without retaining arbitrary missing scopes. Revision allocation is centralized
+  without retaining arbitrary missing scopes. Generation-keyed query state
+  follows the same live-generation bound as the parameter scopes above, with
+  or without a notification subscription. Revision allocation is centralized
   and never wraps or reuses a value: query exhaustion fails closed as
   `BackendFailure` across repeated requests and after reconnect while ordinary
   connection admission is unchanged. Queries do not change selectors, acquisition

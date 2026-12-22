@@ -263,6 +263,8 @@ private:
     /** @brief Retires cached per-scope baselines that no longer name live scopes. */
     void pruneScopeBaselines(const std::string& connection,
                              const std::set<std::string>& liveScopes);
+    /** @brief Retains only generation-keyed state for the live connection; caller holds _observationMutex. */
+    void retainLiveGenerationLocked(const std::string& liveConnection);
     /** @brief Returns the deterministic sorted live scope names for this connection. */
     [[nodiscard]] std::vector<std::string> liveScopeOrder() const;
     /** @brief Whether another nonzero inventory revision can be allocated; sticky on exhaustion. */
@@ -370,6 +372,8 @@ private:
     std::mutex _observationCycleMutex;
     /** @brief Connection whose descriptors are published; empty while disconnected. */
     std::string _notificationConnectionId;
+    /** @brief Live connection the generation-keyed caches are bounded to; empty retains none. */
+    std::string _retainedGenerationConnectionId;
 
     framegrabber::ParameterNotificationHub _notifications;
     std::thread _observerThread;

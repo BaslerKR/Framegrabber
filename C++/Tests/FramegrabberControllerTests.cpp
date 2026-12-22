@@ -46,6 +46,7 @@ private slots:
     void boardlessLoadsUseTheSessionBoard();
     void scopedParameterQueryCoversFiltersPaginationAndInvalidation();
     void parameterQueryBoundsAndRetiresScopeBaselines();
+    void generationStateStaysBoundedWithoutSubscription();
     void parameterQueryWildcardScopeOrder();
     void parameterQueryRejectsReorderedInventory();
     void parameterQueryRevisionExhaustionFailsClosed();
@@ -1890,6 +1891,148 @@ void FramegrabberControllerTests::parameterQueryBoundsAndRetiresScopeBaselines()
     QVERIFY(!stale.page.continuation);
     QCOMPARE(FramegrabberControllerTestAccess::scopeBaselineCount(controller),
         std::size_t{1});
+}
+
+void FramegrabberControllerTests::generationStateStaysBoundedWithoutSubscription()
+{
+    using Access = FramegrabberControllerTestAccess;
+    FramegrabberTestBackend fake;
+    FramegrabberSourceController controller(nullptr);
+    Access::install(controller, fake);
+    const auto connected = connectBoard(controller);
+    QVERIFY2(connected.error.isEmpty(), qPrintable(connected.error));
+    std::string connection = connected.result.state->connectionId;
+    QVERIFY(!connection.empty());
+
+    {
+        std::lock_guard<std::mutex> lock(fake.state.mutex);
+        Framegrabber::AppletFeatureNode paging;
+        paging.name = "Paging";
+        paging.displayName = "Paging";
+        paging.kind = Framegrabber::AppletFeatureKind::Category;
+        for (int index = 0; index < 130; ++index)
+        {
+            Framegrabber::AppletFeatureNode node;
+            node.name = "P" + std::to_string(index);
+            node.accessName = node.name;
+            node.displayName = node.name;
+            node.parameterId = 3;
+            node.kind = Framegrabber::AppletFeatureKind::Command;
+            node.readable = false;
+            node.writable = true;
+            paging.children.push_back(std::move(node));
+        }
+        fake.state.appletModel.push_back(std::move(paging));
+    }
+
+    // Scoped queries only: no parameter-change subscription is ever installed, so the
+    // observation thread never publishes. Generation-keyed caches must still stay
+    // bounded to the live generation.
+    const DeviceParameterQueryFilter appletScope{connection, "Applet:0", ""};
+    auto first = runQuery(controller, appletScope);
+    QCOMPARE(first.page.result.error, DeviceParameterError::None);
+    QVERIFY(first.page.continuation.has_value());
+    const auto firstContinuation = first.page.continuation;
+
+    auto second = runQuery(controller, appletScope, firstContinuation);
+    QCOMPARE(second.page.result.error, DeviceParameterError::None);
+    QCOMPARE(second.page.revision, first.page.revision);
+
+    const DeviceParameterQueryFilter cameraFilter{connection, "Camera:cxp:0", "Width"};
+    auto camera = runQuery(controller, cameraFilter);
+    QCOMPARE(camera.page.result.error, DeviceParameterError::None);
+    QCOMPARE(camera.page.parameters.size(), std::size_t{1});
+    auto cameraAgain = runQuery(controller, cameraFilter);
+    QCOMPARE(cameraAgain.page.result.error, DeviceParameterError::None);
+    QCOMPARE(cameraAgain.page.revision, camera.page.revision);
+    QCOMPARE(cameraAgain.page.parameters.front().revision,
+        camera.page.parameters.front().revision);
+
+    const auto baseline = Access::generationStateCounts(controller);
+    QVERIFY(baseline.observations > 0);
+    QCOMPARE(baseline.cameraDeclarations, std::size_t{1});
+    QVERIFY(baseline.cameraXmlBytes > 0);
+    QCOMPARE(baseline.inventoryRevisions, std::size_t{1});
+
+    for (int cycle = 0; cycle < 12; ++cycle)
+    {
+        Sink<ApiResult<QJsonValue>> loaded;
+        const QString appletName = cycle % 2 == 0 ? QStringLiteral("Second")
+                                                  : QStringLiteral("Acquisition");
+        QCOMPARE(controller.requestTool(QStringLiteral("framegrabber.applet-load"), 1,
+            QJsonObject{{QStringLiteral("applet"), appletName},
+                        {QStringLiteral("connectionId"), QString::fromStdString(connection)}},
+            loaded.completion()).succeeded(), true);
+        QVERIFY(loaded.wait());
+        QVERIFY(loaded.take().succeeded());
+
+        Sink<DeviceConnectionResult> state;
+        QCOMPARE(controller.requestConnectionState(state.completion()).error,
+            DeviceConnectionError::None);
+        QVERIFY(state.wait());
+        const std::string live = state.take().state->connectionId;
+        QVERIFY(!live.empty());
+        QVERIFY(live != connection);
+
+        // The obsolete generation identity and its continuation stay refused.
+        auto staleIdentity = runQuery(controller, {connection, "Applet:0", "Width"});
+        QCOMPARE(staleIdentity.admission.error, DeviceParameterError::Conflict);
+        QCOMPARE(staleIdentity.callbacks, 0);
+        if (cycle == 0)
+        {
+            auto staleContinuation = runQuery(controller, appletScope, firstContinuation);
+            QCOMPARE(staleContinuation.admission.error, DeviceParameterError::Conflict);
+            QCOMPARE(staleContinuation.callbacks, 0);
+            auto mismatched = runQuery(controller, {live, "Applet:0", ""}, firstContinuation);
+            QCOMPARE(mismatched.admission.error, DeviceParameterError::InvalidArgument);
+            QCOMPARE(mismatched.callbacks, 0);
+        }
+
+        auto fresh = runQuery(controller, {live, "Applet:0", ""});
+        QCOMPARE(fresh.page.result.error, DeviceParameterError::None);
+        QVERIFY(fresh.page.continuation.has_value());
+        auto freshCamera = runQuery(controller, {live, "Camera:cxp:0", "Width"});
+        QCOMPARE(freshCamera.page.result.error, DeviceParameterError::None);
+        QCOMPARE(freshCamera.page.parameters.size(), std::size_t{1});
+
+        const auto counts = Access::generationStateCounts(controller);
+        QCOMPARE(counts.observations, baseline.observations);
+        QCOMPARE(counts.publishedObservations, baseline.publishedObservations);
+        QCOMPARE(counts.cameraDeclarations, baseline.cameraDeclarations);
+        QCOMPARE(counts.cameraXmlBytes, baseline.cameraXmlBytes);
+        QCOMPARE(counts.inventoryRevisions, baseline.inventoryRevisions);
+        QCOMPARE(counts.scopeBaselines, baseline.scopeBaselines);
+        QCOMPARE(counts.wildcardScopeOrders, baseline.wildcardScopeOrders);
+        connection = live;
+    }
+
+    // Disconnecting clears every generation-keyed cache even without a subscription,
+    // and a later reconnect is admitted against the pruned state.
+    Sink<DeviceConnectionResult> disconnected;
+    QCOMPARE(controller.requestDisconnect(connection, disconnected.completion()).error,
+        DeviceConnectionError::None);
+    QVERIFY(disconnected.wait());
+    QCOMPARE(disconnected.take().error, DeviceConnectionError::None);
+    const auto afterDisconnect = Access::generationStateCounts(controller);
+    QCOMPARE(afterDisconnect.observations, std::size_t{0});
+    QCOMPARE(afterDisconnect.publishedObservations, std::size_t{0});
+    QCOMPARE(afterDisconnect.cameraDeclarations, std::size_t{0});
+    QCOMPARE(afterDisconnect.cameraXmlBytes, std::size_t{0});
+    QCOMPARE(afterDisconnect.inventoryRevisions, std::size_t{0});
+    QCOMPARE(afterDisconnect.scopeBaselines, std::size_t{0});
+    QCOMPARE(afterDisconnect.wildcardScopeOrders, std::size_t{0});
+
+    const auto reconnected = connectBoard(controller);
+    QVERIFY2(reconnected.error.isEmpty(), qPrintable(reconnected.error));
+    const std::string live = reconnected.result.state->connectionId;
+    QVERIFY(!live.empty());
+    QVERIFY(live != connection);
+    auto fresh = runQuery(controller, {live, "Applet:0", "Width"});
+    QCOMPARE(fresh.page.result.error, DeviceParameterError::None);
+    QCOMPARE(fresh.page.parameters.size(), std::size_t{1});
+    const auto counts = Access::generationStateCounts(controller);
+    QCOMPARE(counts.inventoryRevisions, std::size_t{1});
+    QCOMPARE(counts.cameraDeclarations, std::size_t{0});
 }
 
 void FramegrabberControllerTests::parameterQueryWildcardScopeOrder()

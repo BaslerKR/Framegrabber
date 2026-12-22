@@ -2036,7 +2036,6 @@ void FramegrabberSourceController::observationLoop()
             snapshot = _observerSnapshot;
             _observerSnapshot = false;
         }
-        if (!_notifications.active()) continue;
 
         // Observation has its own serialization. It waits for an accepted control operation
         // to settle but never holds the shared gate, so a lifecycle or parameter admission is
@@ -2067,7 +2066,19 @@ void FramegrabberSourceController::observationLoop()
 
 void FramegrabberSourceController::observeAndPublish(const bool snapshot)
 {
-    if (!_notifications.active()) return;
+    if (!_notifications.active())
+    {
+        // Nobody subscribed, so there is no inventory to publish; still retire every
+        // obsolete generation so scoped-query caches stay bounded to the live one.
+        const bool openedNow = _sessionAvailable.load(std::memory_order_acquire)
+            && _backend.isOpened && _backend.isOpened();
+        const std::string live =
+            openedNow ? connectionId().toStdString() : std::string{};
+        std::lock_guard<std::mutex> lock(_observationMutex);
+        retainLiveGenerationLocked(live);
+        _notificationConnectionId = live;
+        return;
+    }
     const bool opened = _sessionAvailable.load(std::memory_order_acquire)
         && _backend.isOpened && _backend.isOpened();
     std::string previous;
@@ -2082,6 +2093,7 @@ void FramegrabberSourceController::observeAndPublish(const bool snapshot)
             "The frame grabber connection closed.");
         std::lock_guard<std::mutex> lock(_observationMutex);
         _notificationConnectionId.clear();
+        _retainedGenerationConnectionId.clear();
         _observations.clear();
         _publishedObservations.clear();
         _cameraDeclarations.clear();
@@ -2107,6 +2119,7 @@ void FramegrabberSourceController::observeAndPublish(const bool snapshot)
             "The frame grabber connection changed.");
         std::lock_guard<std::mutex> lock(_observationMutex);
         _notificationConnectionId = current;
+        _retainedGenerationConnectionId = current;
         _observations.clear();
         _publishedObservations.clear();
         _cameraDeclarations.clear();

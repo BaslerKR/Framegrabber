@@ -569,6 +569,7 @@ DeviceParameterDescriptor FramegrabberSourceController::observeParameter(
 
     const std::string key = connection + "/" + result.target.scope + "/" + result.target.name;
     std::lock_guard<std::mutex> lock(_observationMutex);
+    retainLiveGenerationLocked(connection);
     const std::string scopeKey = connection + "/" + result.target.scope;
     const bool scopeKnown = _scopeOrderBaselines.count(scopeKey) != 0;
     const auto previous = _observations.find(key);
@@ -716,6 +717,7 @@ DeviceParameterDescriptor FramegrabberSourceController::observeCameraParameter(
 
     const std::string key = connection + "/" + result.target.scope + "/" + result.target.name;
     std::lock_guard<std::mutex> lock(_observationMutex);
+    retainLiveGenerationLocked(connection);
     const std::string scopeKey = connection + "/" + result.target.scope;
     const bool scopeKnown = _scopeOrderBaselines.count(scopeKey) != 0;
     const auto previous = _observations.find(key);
@@ -827,6 +829,7 @@ FramegrabberSourceController::Observation FramegrabberSourceController::observeA
     if (purge)
     {
         std::lock_guard<std::mutex> lock(_observationMutex);
+        retainLiveGenerationLocked(connection);
         bool purged = false;
         for (auto it = _observations.begin(); it != _observations.end();)
         {
@@ -856,6 +859,7 @@ FramegrabberSourceController::cameraDeclarations(const Transport transport,
         ? _backend.cameraFeatureXml(transport, dmaIndex) : std::string{};
     {
         std::lock_guard<std::mutex> lock(_observationMutex);
+        retainLiveGenerationLocked(connection);
         if (xml.empty())
         {
             // A refresh or camera reconnect may temporarily report no XML; do not serve a
@@ -870,12 +874,52 @@ FramegrabberSourceController::cameraDeclarations(const Transport transport,
     }
     auto parsed = std::make_shared<const CameraDeclarations>(parseCameraFeatureDeclarations(xml));
     std::lock_guard<std::mutex> lock(_observationMutex);
+    retainLiveGenerationLocked(connection);
     const auto existing = _cameraDeclarations.find(key);
     const bool replaced = existing != _cameraDeclarations.end() && existing->second.xml != xml;
     _cameraDeclarations.insert_or_assign(key, CameraDeclarationCacheEntry{std::move(xml), parsed});
     if (replaced)
         (void)bumpInventoryRevisionLocked(connection);
     return parsed;
+}
+
+void FramegrabberSourceController::retainLiveGenerationLocked(const std::string& liveConnection)
+{
+    if (_retainedGenerationConnectionId == liveConnection) return;
+    const std::string prefix = liveConnection + "/";
+    const auto eraseOtherConnections = [&liveConnection](auto& entries) {
+        for (auto it = entries.begin(); it != entries.end();)
+        {
+            if (it->second.target.connectionId != liveConnection) it = entries.erase(it);
+            else ++it;
+        }
+    };
+    eraseOtherConnections(_observations);
+    eraseOtherConnections(_publishedObservations);
+    for (auto it = _connectionInventoryRevisions.begin();
+         it != _connectionInventoryRevisions.end();)
+    {
+        if (it->first != liveConnection) it = _connectionInventoryRevisions.erase(it);
+        else ++it;
+    }
+    for (auto it = _scopeOrderBaselines.begin(); it != _scopeOrderBaselines.end();)
+    {
+        if (it->first.compare(0, prefix.size(), prefix) != 0)
+            it = _scopeOrderBaselines.erase(it);
+        else ++it;
+    }
+    for (auto it = _wildcardScopeOrder.begin(); it != _wildcardScopeOrder.end();)
+    {
+        if (it->first != liveConnection) it = _wildcardScopeOrder.erase(it);
+        else ++it;
+    }
+    for (auto it = _cameraDeclarations.begin(); it != _cameraDeclarations.end();)
+    {
+        if (it->first.compare(0, prefix.size(), prefix) != 0)
+            it = _cameraDeclarations.erase(it);
+        else ++it;
+    }
+    _retainedGenerationConnectionId = liveConnection;
 }
 
 bool FramegrabberSourceController::inventoryRevisionAvailableLocked()
@@ -901,6 +945,7 @@ bool FramegrabberSourceController::ensureInventoryRevisionLocked(
 {
     if (!revision) return false;
     *revision = 0;
+    retainLiveGenerationLocked(connection);
     if (_inventoryRevisionExhausted) return false;
     const auto found = _connectionInventoryRevisions.find(connection);
     if (found != _connectionInventoryRevisions.end() && found->second != 0)
@@ -918,6 +963,7 @@ bool FramegrabberSourceController::ensureInventoryRevisionLocked(
 bool FramegrabberSourceController::bumpInventoryRevisionLocked(const std::string& connection)
 {
     if (connection.empty()) return true;
+    retainLiveGenerationLocked(connection);
     if (!inventoryRevisionAvailableLocked()) return false;
     std::uint64_t next = 0;
     if (!nextInventoryRevisionLocked(&next)) return false;
@@ -939,6 +985,7 @@ void FramegrabberSourceController::markScopeOrder(const std::string& connection,
     if (connection.empty() || scope.empty()) return;
     const std::string scopeKey = connection + "/" + scope;
     std::lock_guard<std::mutex> lock(_observationMutex);
+    retainLiveGenerationLocked(connection);
     const auto found = _scopeOrderBaselines.find(scopeKey);
     if (found == _scopeOrderBaselines.end())
     {
@@ -957,6 +1004,7 @@ void FramegrabberSourceController::markWildcardScopeOrder(
 {
     if (connection.empty()) return;
     std::lock_guard<std::mutex> lock(_observationMutex);
+    retainLiveGenerationLocked(connection);
     for (auto it = _wildcardScopeOrder.begin(); it != _wildcardScopeOrder.end();)
     {
         if (it->first != connection) it = _wildcardScopeOrder.erase(it);
@@ -981,6 +1029,7 @@ void FramegrabberSourceController::pruneScopeBaselines(
     if (connection.empty()) return;
     const std::string prefix = connection + "/";
     std::lock_guard<std::mutex> lock(_observationMutex);
+    retainLiveGenerationLocked(connection);
     bool retired = false;
     for (auto it = _scopeOrderBaselines.begin(); it != _scopeOrderBaselines.end();)
     {
@@ -1046,8 +1095,13 @@ std::vector<std::string> FramegrabberSourceController::liveScopeOrder() const
 void FramegrabberSourceController::invalidateLiveInventory()
 {
     if (!_sessionAvailable.load(std::memory_order_acquire)) return;
-    const std::string connection = connectionId().toStdString();
-    if (!connection.empty()) bumpInventoryRevision(connection);
+    const bool opened = _backend.isOpened && _backend.isOpened();
+    const std::string connection = opened ? connectionId().toStdString() : std::string{};
+    std::lock_guard<std::mutex> lock(_observationMutex);
+    // Retire every obsolete generation here, not only when a subscription observes the
+    // change: scoped queries without a subscription must not retain their caches.
+    retainLiveGenerationLocked(connection);
+    if (!connection.empty()) (void)bumpInventoryRevisionLocked(connection);
 }
 
 void FramegrabberSourceController::publishObservation(
@@ -1062,6 +1116,7 @@ void FramegrabberSourceController::publishObservation(
     std::vector<DeviceParameterTarget> invalidated;
     {
         std::lock_guard<std::mutex> lock(_observationMutex);
+        retainLiveGenerationLocked(connection);
         if (snapshot)
         {
             // A snapshot is the complete current inventory; it also resets the publication
@@ -1341,6 +1396,7 @@ DeviceParameterResult FramegrabberSourceController::requestParameterPage(
                 else
                 {
                     std::lock_guard<std::mutex> lock(_observationMutex);
+                    retainLiveGenerationLocked(filter.connectionId);
                     bool purged = false;
                     for (auto it = _observations.begin(); it != _observations.end();)
                     {

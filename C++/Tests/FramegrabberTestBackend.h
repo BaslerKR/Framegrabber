@@ -701,4 +701,32 @@ struct FramegrabberControllerTestAccess
         std::lock_guard<std::mutex> lock(controller._observationMutex);
         return controller._scopeOrderBaselines.size();
     }
+
+    /** @brief Retained generation-keyed state sizes for one controller. */
+    struct GenerationStateCounts
+    {
+        std::size_t observations = 0;
+        std::size_t publishedObservations = 0;
+        std::size_t cameraDeclarations = 0;
+        std::size_t cameraXmlBytes = 0;
+        std::size_t inventoryRevisions = 0;
+        std::size_t scopeBaselines = 0;
+        std::size_t wildcardScopeOrders = 0;
+    };
+
+    /** @brief Copies retained generation-keyed state sizes under the observation lock. */
+    static GenerationStateCounts generationStateCounts(const FramegrabberSourceController& controller)
+    {
+        std::lock_guard<std::mutex> lock(controller._observationMutex);
+        GenerationStateCounts counts;
+        counts.observations = controller._observations.size();
+        counts.publishedObservations = controller._publishedObservations.size();
+        counts.cameraDeclarations = controller._cameraDeclarations.size();
+        for (const auto& entry : controller._cameraDeclarations)
+            counts.cameraXmlBytes += entry.second.xml.size();
+        counts.inventoryRevisions = controller._connectionInventoryRevisions.size();
+        counts.scopeBaselines = controller._scopeOrderBaselines.size();
+        counts.wildcardScopeOrders = controller._wildcardScopeOrder.size();
+        return counts;
+    }
 };
