@@ -10,6 +10,7 @@
  */
 
 #include "Framegrabber.h"
+#include "FramegrabberCaptureFacts.h"
 #include "FramegrabberFrameAnomalies.h"
 
 #include <cstddef>
@@ -39,6 +40,8 @@ struct CaptureFrameDescriptor
     Framegrabber::BitAlignment bitAlignment = Framegrabber::BitAlignment::Packed;
     unsigned int dmaIndex = 0;
     std::uint64_t frameSeq = 0;
+    /** Same-transfer capture facts; absent facts stay absent and valid zero remains zero. */
+    CaptureFrameFacts captureFacts;
 };
 
 /** @brief Destination layout the consumer fitted for one frame copy. */

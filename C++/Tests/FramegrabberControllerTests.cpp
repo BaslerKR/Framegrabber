@@ -3,6 +3,7 @@
 #include "FramegrabberSourceController.h"
 #include "FramegrabberTestBackend.h"
 #include "FramegrabberCaptureTransaction.h"
+#include "Utility/PlaygroundAdapter/Source/FramegrabberFrameMetadata.h"
 #include "engine/GraphicsFrameBuilder.h"
 
 #include <QDir>
@@ -54,6 +55,7 @@ private slots:
     void failedConfigurationLoadRollbackPublishesUnknownBaseline();
     void frameConsumerClearRetainsEnteredInvocation();
     void frameConsumerReplacementOverlapsInFlightInvocation();
+    void frameMetadataPublishesSameTransferFacts();
     void samplesImageRejectionsPerSourceAndRun();
 };
 
@@ -492,6 +494,173 @@ void FramegrabberControllerTests::frameConsumerReplacementOverlapsInFlightInvoca
     QCOMPARE(probe.newCalls.load(), 2);
     QCOMPARE(probe.oldCalls.load(), 1);
     controller.stop();
+}
+
+void FramegrabberControllerTests::frameMetadataPublishesSameTransferFacts()
+{
+    std::optional<DeviceFrame> retained;
+    DeviceFrameFieldDictionary providedDictionary;
+    {
+        Framegrabber grabber(nullptr);
+        FramegrabberTestBackend fake;
+        FramegrabberSourceController controller(&grabber);
+        FramegrabberControllerTestAccess::install(controller, fake);
+        const auto connection = connectBoard(controller);
+        QVERIFY2(connection.error.isEmpty(), qPrintable(connection.error));
+
+        auto* provider = qobject_cast<IDeviceFrameFieldDictionary*>(&controller);
+        QVERIFY(provider != nullptr);
+        providedDictionary = provider->frameFieldDictionary();
+        std::string dictionaryError;
+        QVERIFY2(deviceFrameFieldDictionaryValid(providedDictionary, &dictionaryError),
+            qPrintable(QString::fromStdString(dictionaryError)));
+        QCOMPARE(providedDictionary.revision(), framegrabberFrameFieldDictionaryRevision);
+        QCOMPARE(QString::fromStdString(providedDictionary.packageId()), QStringLiteral("framegrabber"));
+        QVERIFY(deviceFrameFieldDictionaryPackageMatches(providedDictionary, "framegrabber"));
+        QVERIFY(!deviceFrameFieldDictionaryPackageMatches(providedDictionary, "camera"));
+        const auto* timestampField = providedDictionary.find("capture.timestampTicks");
+        QVERIFY(timestampField != nullptr);
+        QCOMPARE(timestampField->id, deviceFrameFieldCaptureTimestampTicks);
+        QCOMPARE(timestampField->type, DeviceFrameFieldType::UInt64);
+        QCOMPARE(QString::fromStdString(timestampField->unit), QStringLiteral("tick"));
+        const auto* frequencyField = providedDictionary.find("framegrabber.timestampFrequency");
+        QVERIFY(frequencyField != nullptr);
+        QCOMPARE(frequencyField->id, framegrabberFrameFieldTimestampFrequency);
+        QCOMPARE(QString::fromStdString(frequencyField->unit), QStringLiteral("Hz"));
+        QVERIFY(providedDictionary.find("capture.frameId") != nullptr);
+        QVERIFY(providedDictionary.find("framegrabber.imageTag") != nullptr);
+        QVERIFY(providedDictionary.find("framegrabber.captureSequence") != nullptr);
+
+        struct Delivered
+        {
+            DeviceFrame frame;
+            unsigned int sourceIndex = 0;
+        };
+        std::vector<Delivered> frames;
+        controller.setFrameConsumer([&frames](DeviceFrame&& frame, unsigned sourceIndex) {
+            frames.push_back(Delivered{std::move(frame), sourceIndex});
+        });
+        controller.setFrameContextSource(std::make_shared<ReadyContextSource>());
+        controller.start();
+        auto slot = FramegrabberDetail::CaptureTransactionAccess::snapshot(grabber);
+        QVERIFY(slot && slot->fn);
+        AcceptingCopyGate gate;
+        std::uint64_t value = 0;
+        DeviceFrameMetadataReader reader;
+
+        // Same-transfer facts from the descriptor keep the callback's DMA source index and
+        // frameSeq, including full 32-bit image-tag bits.
+        auto descriptor = captureDescriptor(1U);
+        descriptor.frameSeq = 41U;
+        descriptor.captureFacts.frameId = 42U;
+        descriptor.captureFacts.timestampTicks = 987654321U;
+        descriptor.captureFacts.imageTag = 0x80000007U;
+        descriptor.captureFacts.timestampFrequency = 125000000U;
+        QCOMPARE(slot->fn(descriptor, gate), FramegrabberDetail::CaptureTransactionOutcome::Delivered);
+        QCOMPARE(frames.size(), std::size_t{1});
+        QCOMPARE(frames[0].sourceIndex, 1U);
+        QCOMPARE(frames[0].frame.frameSeq, std::uint64_t{41});
+        QCOMPARE(frames[0].frame.payload.metadata().frameIndex, std::uint64_t{41});
+        QVERIFY(frames[0].frame.frameFieldDictionary.same(providedDictionary));
+        QVERIFY(DeviceFrameMetadataReader::open(
+            frames[0].frame.metadata, frames[0].frame.frameFieldDictionary, &reader));
+        QCOMPARE(reader.fieldCount(), std::size_t{5});
+        QVERIFY(reader.readUInt64("capture.frameId", &value));
+        QCOMPARE(value, std::uint64_t{42});
+        QVERIFY(reader.readUInt64("capture.timestampTicks", &value));
+        QCOMPARE(value, std::uint64_t{987654321});
+        QVERIFY(reader.readUInt64("framegrabber.imageTag", &value));
+        QCOMPARE(value, std::uint64_t{0x80000007U});
+        QVERIFY(reader.readUInt64("framegrabber.timestampFrequency", &value));
+        QCOMPARE(value, std::uint64_t{125000000});
+        QVERIFY(reader.readUInt64("framegrabber.captureSequence", &value));
+        QCOMPARE(value, std::uint64_t{41});
+
+        // A second DMA channel carries only its own facts and source association.
+        auto second = captureDescriptor(0U);
+        second.frameSeq = 17U;
+        second.captureFacts.frameId = 7U;
+        second.captureFacts.timestampTicks = 70U;
+        second.captureFacts.imageTag = 700U;
+        second.captureFacts.timestampFrequency = 7000U;
+        QCOMPARE(slot->fn(second, gate), FramegrabberDetail::CaptureTransactionOutcome::Delivered);
+        QCOMPARE(frames.size(), std::size_t{2});
+        QCOMPARE(frames[1].sourceIndex, 0U);
+        QCOMPARE(frames[1].frame.frameSeq, std::uint64_t{17});
+        QVERIFY(DeviceFrameMetadataReader::open(
+            frames[1].frame.metadata, frames[1].frame.frameFieldDictionary, &reader));
+        QVERIFY(reader.readUInt64("capture.frameId", &value));
+        QCOMPARE(value, std::uint64_t{7});
+        QVERIFY(reader.readUInt64("capture.timestampTicks", &value));
+        QCOMPARE(value, std::uint64_t{70});
+        QVERIFY(reader.readUInt64("framegrabber.imageTag", &value));
+        QCOMPARE(value, std::uint64_t{700});
+        QVERIFY(reader.readUInt64("framegrabber.timestampFrequency", &value));
+        QCOMPARE(value, std::uint64_t{7000});
+        QVERIFY(reader.readUInt64("framegrabber.captureSequence", &value));
+        QCOMPARE(value, std::uint64_t{17});
+
+        // Valid zero facts and zero sequence stay present as zero.
+        auto zero = captureDescriptor(1U);
+        zero.frameSeq = 0U;
+        zero.captureFacts.frameId = 0U;
+        zero.captureFacts.timestampTicks = 0U;
+        zero.captureFacts.imageTag = 0U;
+        zero.captureFacts.timestampFrequency = 0U;
+        QCOMPARE(slot->fn(zero, gate), FramegrabberDetail::CaptureTransactionOutcome::Delivered);
+        QCOMPARE(frames.size(), std::size_t{3});
+        QCOMPARE(frames[2].sourceIndex, 1U);
+        QCOMPARE(frames[2].frame.frameSeq, std::uint64_t{0});
+        QVERIFY(DeviceFrameMetadataReader::open(
+            frames[2].frame.metadata, frames[2].frame.frameFieldDictionary, &reader));
+        QCOMPARE(reader.fieldCount(), std::size_t{5});
+        QVERIFY(reader.readUInt64("capture.frameId", &value));
+        QCOMPARE(value, std::uint64_t{0});
+        QVERIFY(reader.readUInt64("capture.timestampTicks", &value));
+        QCOMPARE(value, std::uint64_t{0});
+        QVERIFY(reader.readUInt64("framegrabber.imageTag", &value));
+        QCOMPARE(value, std::uint64_t{0});
+        QVERIFY(reader.readUInt64("framegrabber.timestampFrequency", &value));
+        QCOMPARE(value, std::uint64_t{0});
+        QVERIFY(reader.readUInt64("framegrabber.captureSequence", &value));
+        QCOMPARE(value, std::uint64_t{0});
+
+        // Absent SDK facts are omitted rather than filled from the capture sequence or a host
+        // clock; only the existing capture sequence remains in the metadata block.
+        auto missing = captureDescriptor(0U);
+        missing.frameSeq = 43U;
+        QCOMPARE(slot->fn(missing, gate), FramegrabberDetail::CaptureTransactionOutcome::Delivered);
+        QCOMPARE(frames.size(), std::size_t{4});
+        QCOMPARE(frames[3].sourceIndex, 0U);
+        QCOMPARE(frames[3].frame.frameSeq, std::uint64_t{43});
+        QVERIFY(frames[3].frame.frameFieldDictionary.same(providedDictionary));
+        QVERIFY(DeviceFrameMetadataReader::open(
+            frames[3].frame.metadata, frames[3].frame.frameFieldDictionary, &reader));
+        QCOMPARE(reader.fieldCount(), std::size_t{1});
+        QVERIFY(!reader.contains("capture.frameId"));
+        QVERIFY(!reader.contains("capture.timestampTicks"));
+        QVERIFY(!reader.contains("framegrabber.imageTag"));
+        QVERIFY(!reader.contains("framegrabber.timestampFrequency"));
+        QVERIFY(reader.readUInt64("framegrabber.captureSequence", &value));
+        QCOMPARE(value, std::uint64_t{43});
+
+        retained = std::move(frames.front().frame);
+        controller.stop();
+    }
+
+    // Owned metadata and the immutable dictionary snapshot outlive the controller and source.
+    QVERIFY(retained.has_value());
+    QVERIFY(!retained->metadata.empty());
+    QVERIFY(deviceFrameFieldDictionaryValid(retained->frameFieldDictionary));
+    QVERIFY(retained->frameFieldDictionary.same(providedDictionary));
+    DeviceFrameMetadataReader retainedReader;
+    QVERIFY(DeviceFrameMetadataReader::open(
+        retained->metadata, retained->frameFieldDictionary, &retainedReader));
+    std::uint64_t value = 0;
+    QVERIFY(retainedReader.readUInt64("capture.frameId", &value));
+    QCOMPARE(value, std::uint64_t{42});
+    QVERIFY(retainedReader.readUInt64("framegrabber.captureSequence", &value));
+    QCOMPARE(value, std::uint64_t{41});
 }
 
 void FramegrabberControllerTests::singleCompletesPromptlyWithTheRefusalReason()

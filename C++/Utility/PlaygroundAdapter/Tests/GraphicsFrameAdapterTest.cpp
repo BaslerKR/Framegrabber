@@ -272,7 +272,9 @@ int main()
         auto source = std::make_shared<RefusingSource>(GraphicsFrameError::Disconnected);
         int delivered = 0, outcomes = 0;
         FramegrabberGraphicsFrameStream stream(&grabber, source,
-            [&](GraphicsFrame&&, unsigned) { ++delivered; }, {},
+            [&](GraphicsFrame&&, const FramegrabberDetail::CaptureFrameDescriptor&, unsigned) {
+                ++delivered;
+            }, {},
             [&](GraphicsFrameError) { ++outcomes; });
         auto slot = FramegrabberDetail::CaptureTransactionAccess::snapshot(grabber);
         FramegrabberDetail::CaptureFrameDescriptor descriptor;
@@ -296,7 +298,9 @@ int main()
         TestCopyGate gate({1, 2, 3, 4});
         GraphicsFrameError lastError = GraphicsFrameError::None;
         FramegrabberGraphicsFrameStream stream(&grabber, source,
-            [&](GraphicsFrame&&, unsigned) { ++delivered; }, {},
+            [&](GraphicsFrame&&, const FramegrabberDetail::CaptureFrameDescriptor&, unsigned) {
+                ++delivered;
+            }, {},
             [&](GraphicsFrameError error) { lastError = error; ++failures; });
         auto slot = FramegrabberDetail::CaptureTransactionAccess::snapshot(grabber);
         // Each refused frame is dropped and counted; the next frame asks the source again.
@@ -321,11 +325,15 @@ int main()
         int delivered = 0;
         {
             FramegrabberGraphicsFrameStream oldStream(&grabber, oldSource,
-                [&](GraphicsFrame&&, unsigned) { ++delivered; });
+                [&](GraphicsFrame&&, const FramegrabberDetail::CaptureFrameDescriptor&, unsigned) {
+                    ++delivered;
+                });
             late = FramegrabberDetail::CaptureTransactionAccess::snapshot(grabber);
         }
         FramegrabberGraphicsFrameStream newStream(&grabber, newSource,
-            [&](GraphicsFrame&&, unsigned) { ++delivered; });
+            [&](GraphicsFrame&&, const FramegrabberDetail::CaptureFrameDescriptor&, unsigned) {
+                ++delivered;
+            });
         FramegrabberDetail::CaptureFrameDescriptor descriptor;
         descriptor.size = 4; descriptor.width = 2; descriptor.height = 2;
         descriptor.stride = 2; descriptor.bitsPerPixel = 8;
@@ -340,7 +348,9 @@ int main()
         auto source = std::make_shared<TrackedContextSource>();
         int delivered = 0, outcomes = 0;
         FramegrabberGraphicsFrameStream stream(&grabber, source,
-            [&](GraphicsFrame&&, unsigned) { ++delivered; }, {},
+            [&](GraphicsFrame&&, const FramegrabberDetail::CaptureFrameDescriptor&, unsigned) {
+                ++delivered;
+            }, {},
             [&](GraphicsFrameError) { ++outcomes; });
         auto slot = FramegrabberDetail::CaptureTransactionAccess::snapshot(grabber);
         FramegrabberDetail::CaptureFrameDescriptor descriptor;
@@ -358,8 +368,20 @@ int main()
         Framegrabber grabber(nullptr);
         auto source = std::make_shared<GraphicsLocalFrameContextSource>();
         int received[2] = {0, 0};
+        unsigned int seenDma[2] = {0, 0};
+        std::uint64_t seenFrameSeq[2] = {0, 0};
+        bool seenFrameIdPresent[2] = {false, false};
+        std::uint64_t seenFrameId[2] = {0, 0};
         FramegrabberGraphicsFrameStream stream(&grabber, source,
-            [&](GraphicsFrame&&, unsigned dma) { assert(dma < 2); ++received[dma]; });
+            [&](GraphicsFrame&&, const FramegrabberDetail::CaptureFrameDescriptor& descriptor,
+                const unsigned int dma) {
+                assert(dma < 2 && dma == descriptor.dmaIndex);
+                ++received[dma];
+                seenDma[dma] = dma;
+                seenFrameSeq[dma] = descriptor.frameSeq;
+                seenFrameIdPresent[dma] = descriptor.captureFacts.frameId.has_value();
+                seenFrameId[dma] = descriptor.captureFacts.frameId.value_or(0U);
+            });
         auto slot = FramegrabberDetail::CaptureTransactionAccess::snapshot(grabber);
         FramegrabberDetail::CaptureFrameDescriptor descriptor;
         descriptor.size = 4; descriptor.width = 2; descriptor.height = 2;
@@ -367,10 +389,18 @@ int main()
         descriptor.pixelFormat = Framegrabber::PixelFormat::Mono8;
         TestCopyGate gate({1, 2, 3, 4});
         descriptor.dmaIndex = 0;
+        descriptor.frameSeq = 5;
+        descriptor.captureFacts.frameId = 50U;
         assert(slot->fn(descriptor, gate) == FramegrabberDetail::CaptureTransactionOutcome::Delivered);
         descriptor.dmaIndex = 1;
+        descriptor.frameSeq = 6;
+        descriptor.captureFacts.frameId = 60U;
         assert(slot->fn(descriptor, gate) == FramegrabberDetail::CaptureTransactionOutcome::Delivered);
         assert(received[0] == 1 && received[1] == 1);
+        assert(seenDma[0] == 0 && seenDma[1] == 1);
+        assert(seenFrameSeq[0] == 5 && seenFrameSeq[1] == 6);
+        assert(seenFrameIdPresent[0] && seenFrameId[0] == 50U);
+        assert(seenFrameIdPresent[1] && seenFrameId[1] == 60U);
     }
 
     auto captureNative = [&localSource](const Framegrabber::PixelFormat pixelFormat,
@@ -568,7 +598,10 @@ int main()
         auto source = std::make_shared<GraphicsLocalFrameContextSource>();
         int received[2] = {0, 0};
         FramegrabberGraphicsFrameStream stream(&grabber, source,
-            [&](GraphicsFrame&&, unsigned dma) { assert(dma < 2); ++received[dma]; });
+            [&](GraphicsFrame&&, const FramegrabberDetail::CaptureFrameDescriptor&, unsigned dma) {
+                assert(dma < 2);
+                ++received[dma];
+            });
         auto slot = FramegrabberDetail::CaptureTransactionAccess::snapshot(grabber);
         FramegrabberDetail::CaptureFrameDescriptor odd;
         odd.size = 7; odd.width = 3; odd.height = 2; odd.stride = 3; odd.bitsPerPixel = 0;

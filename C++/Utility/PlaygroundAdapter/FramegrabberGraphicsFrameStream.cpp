@@ -11,7 +11,7 @@ class FramegrabberGraphicsFrameStream::Impl final
 public:
     Impl(Framegrabber* framegrabber,
          std::shared_ptr<GraphicsFrameContextSource> contextSource,
-         GraphicsFrameCallback callback,
+         FrameCallback callback,
          RejectedImage rejectedImage,
          StorageOutcome storageOutcome,
          std::shared_ptr<const std::atomic<bool>> cancelled);
@@ -34,7 +34,7 @@ private:
 
     Framegrabber* _framegrabber = nullptr;
     std::shared_ptr<GraphicsFrameContextSource> _contextSource;
-    GraphicsFrameCallback _callback;
+    FrameCallback _callback;
     StorageOutcome _storageOutcome;
     std::shared_ptr<const std::atomic<bool>> _externalCancelled;
     std::atomic<bool> _localCancelled{false};
@@ -44,7 +44,7 @@ private:
 FramegrabberGraphicsFrameStream::Impl::Impl(
     Framegrabber* framegrabber,
     std::shared_ptr<GraphicsFrameContextSource> contextSource,
-    GraphicsFrameCallback callback,
+    FrameCallback callback,
     RejectedImage rejectedImage,
     StorageOutcome storageOutcome,
     std::shared_ptr<const std::atomic<bool>> cancelled)
@@ -89,7 +89,7 @@ FramegrabberGraphicsFrameStream::Impl::Impl(
                 {
                     return Outcome::AbortedStop;
                 }
-                _callback(std::move(frame).value(), descriptor.dmaIndex);
+                _callback(std::move(frame).value(), descriptor, descriptor.dmaIndex);
                 return Outcome::Delivered;
             }
 
@@ -143,7 +143,7 @@ FramegrabberGraphicsFrameStream::Impl::~Impl()
 FramegrabberGraphicsFrameStream::FramegrabberGraphicsFrameStream(
     Framegrabber* framegrabber,
     std::shared_ptr<GraphicsFrameContextSource> contextSource,
-    GraphicsFrameCallback callback,
+    FrameCallback callback,
     RejectedImage rejectedImage,
     StorageOutcome storageOutcome,
     std::shared_ptr<const std::atomic<bool>> cancelled)

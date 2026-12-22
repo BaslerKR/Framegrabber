@@ -2,6 +2,7 @@
 
 #include "FramegrabberCaptureTransaction.h"
 #include "Utility/PlaygroundAdapter/FramegrabberGraphicsFrameStream.h"
+#include "Utility/PlaygroundAdapter/Source/FramegrabberFrameMetadata.h"
 #include "DeviceRuntime/Contract/DeviceFrame.h"
 
 #include <QDateTime>
@@ -386,6 +387,11 @@ QString loadMessage(const QString& name, const QString& argument)
 }
 }
 
+DeviceFrameFieldDictionary FramegrabberSourceController::frameFieldDictionary() const
+{
+    return framegrabberFrameFieldDictionary();
+}
+
 void FramegrabberSourceController::setFrameContextSource(
     std::shared_ptr<GraphicsFrameContextSource> source)
 {
@@ -527,7 +533,9 @@ void FramegrabberSourceController::rebuildGraphicsStream(
     _graphicsStream = std::make_unique<FramegrabberGraphicsFrameStream>(
         _framegrabber,
         run->contextState->source,
-        [this, run](GraphicsFrame&& payload, const unsigned int sourceIndex) {
+        [this, run](GraphicsFrame&& payload,
+                    const FramegrabberDetail::CaptureFrameDescriptor& descriptor,
+                    const unsigned int sourceIndex) {
             // This is a cancellation checkpoint, not a drain of callbacks already admitted.
             if (run->cancelled.load(std::memory_order_acquire))
             {
@@ -535,9 +543,19 @@ void FramegrabberSourceController::rebuildGraphicsStream(
             }
             const auto consumer = std::atomic_load(&_frameConsumer);
             if (!consumer) return;
+            const DeviceFrameFieldDictionary dictionary = framegrabberFrameFieldDictionary();
             DeviceFrame frame;
             frame.payload = std::move(payload);
-            frame.frameSeq = frame.payload.metadata().frameIndex;
+            frame.frameSeq = descriptor.frameSeq;
+            std::string metadataError;
+            if (!framegrabberBuildFrameMetadata(descriptor.captureFacts, descriptor.frameSeq,
+                    dictionary, &frame.metadata, &metadataError))
+            {
+                FramegrabberSystem::syslog(
+                    "Framegrabber frame metadata could not be built: " + metadataError, true);
+                return;
+            }
+            frame.frameFieldDictionary = dictionary;
             (*consumer)(std::move(frame), sourceIndex);
         },
         [this](const GraphicsImage& image, const unsigned int dma, const GraphicsImageFailure failure,

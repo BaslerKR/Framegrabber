@@ -2,6 +2,7 @@
 
 #include "DeviceRuntime/Contract/AbstractSourceController.h"
 #include "DeviceRuntime/Contract/DeviceConnectionControl.h"
+#include "DeviceRuntime/Contract/DeviceFrameFieldDictionary.h"
 #include "DeviceRuntime/Contract/DeviceImageDiagnostics.h"
 #include "DeviceRuntime/Contract/DeviceObservationControl.h"
 #include "DeviceRuntime/Contract/DeviceParameterControl.h"
@@ -64,13 +65,16 @@ class FramegrabberSourceController final
       public IDeviceConnectionControl,
       public IDeviceParameterControl,
       public IDeviceObservationControl,
-      public IFrameContextClient
+      public IFrameContextClient,
+      public IDeviceFrameFieldDictionary
 {
     Q_OBJECT
-    Q_INTERFACES(IToolProvider IToolExecution IDeviceConnectionControl IDeviceParameterControl IDeviceObservationControl IFrameContextClient)
+    Q_INTERFACES(IToolProvider IToolExecution IDeviceConnectionControl IDeviceParameterControl IDeviceObservationControl IFrameContextClient IDeviceFrameFieldDictionary)
 
 public:
     void setFrameContextSource(std::shared_ptr<GraphicsFrameContextSource> source) override;
+    /** @brief Copies the immutable Framegrabber package-scoped frame field dictionary. */
+    DeviceFrameFieldDictionary frameFieldDictionary() const override;
     using TargetsCompletion = IDeviceConnectionControl::TargetsCompletion;
     using ChangeListener = IDeviceParameterControl::ChangeListener;
     explicit FramegrabberSourceController(Framegrabber* framegrabber,

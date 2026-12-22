@@ -64,6 +64,11 @@ The optional Playground device plugin is a separate MODULE. Enable `FRAMEGRABBER
   shared gate, and caches camera feature XML only while its content is
   unchanged so a refresh or camera reconnect replaces the tree.
 
+### Capture metadata
+
+The Playground adapter publishes one owned `GraphicsFrame` inside a `DeviceFrame` per accepted DMA image. The `DeviceFrame` carries an immutable checked `DeviceFrameMetadata` block and its matching immutable `DeviceFrameFieldDictionary` alongside the unchanged `frameSeq` and separate `sourceIndex` callback argument. `FramegrabberSourceController` implements `IDeviceFrameFieldDictionary/1.0` and provides the revision-2 dictionary scoped to package id `framegrabber`.
+
+The dictionary fixes the standard `capture.frameId` and `capture.timestampTicks` fields plus the package-scoped vendor fields `framegrabber.imageTag`, `framegrabber.timestampFrequency` and `framegrabber.captureSequence`. Each DMA frame samples its facts from the same transfer before the callback: `FG_IMAGE_NUMBER` becomes `capture.frameId` when the SDK returns a non-negative value, `FG_TIMESTAMP_LONG` becomes `capture.timestampTicks` in ticks of `FG_TIMESTAMP_LONG_FREQUENCY` (reported as `framegrabber.timestampFrequency` in Hz), and `FG_IMAGE_TAG` becomes `framegrabber.imageTag`. `framegrabber.captureSequence` and `frameSeq` keep the existing per-capture sequence assigned by the acquisition worker; `sourceIndex` remains the same-transfer DMA index argument. Missing or failed SDK facts are omitted per field and valid zero values are retained. Trigger and encoder applet parameters are not per-transfer image facts and are not published. If the checked metadata build fails, the frame is dropped and logged rather than delivered with mismatched metadata. Metadata and dictionary remain owned after the source buffer, controller and session are gone.
 
 ## Acquisition Contract
 

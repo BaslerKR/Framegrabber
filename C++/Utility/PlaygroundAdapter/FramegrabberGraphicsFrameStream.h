@@ -5,6 +5,7 @@
  * @brief Owns Framegrabber grab callbacks and publishes owned GraphicsFrame values.
  */
 
+#include "FramegrabberCaptureTransaction.h"
 #include "engine/GraphicsFrameAdapter.h"
 #include "engine/GraphicsFrameContext.h"
 
@@ -18,13 +19,16 @@ class Framegrabber;
 class FramegrabberGraphicsFrameStream final
 {
 public:
+    /** Receives one converted frame, its same-transfer descriptor facts and source index. */
+    using FrameCallback = std::function<void(GraphicsFrame&&,
+        const FramegrabberDetail::CaptureFrameDescriptor&, unsigned int sourceIndex)>;
     using RejectedImage = std::function<void(const GraphicsImage&, unsigned int, GraphicsImageFailure, std::size_t)>;
     using StorageOutcome = std::function<void(GraphicsFrameError)>;
 
     FramegrabberGraphicsFrameStream(
         Framegrabber* framegrabber,
         std::shared_ptr<GraphicsFrameContextSource> contextSource,
-        GraphicsFrameCallback callback,
+        FrameCallback callback,
         RejectedImage rejectedImage = {},
         StorageOutcome storageOutcome = {},
         std::shared_ptr<const std::atomic<bool>> cancelled = {});

@@ -2325,6 +2325,37 @@ void Framegrabber::startChannel(const unsigned int dmaIndex, const std::size_t f
                         descriptor.dmaIndex = dmaIndex;
                         descriptor.frameSeq = frameSeq;
 
+                        // Sample all per-image facts against the same DMA buffer and picture
+                        // number the transaction copies; failed or unavailable queries leave the
+                        // optional fact absent instead of synthesizing zero.
+                        {
+                            frameindex_t imageNumber = 0;
+                            if (Fg_getParameterEx(handle, FG_IMAGE_NUMBER, &imageNumber,
+                                    static_cast<int>(dmaIndex), channelPtr->memory,
+                                    picture) == FG_OK && imageNumber >= 0) {
+                                descriptor.captureFacts.frameId =
+                                    static_cast<std::uint64_t>(imageNumber);
+                            }
+                            unsigned int imageTag = 0;
+                            if (Fg_getParameterEx(handle, FG_IMAGE_TAG, &imageTag,
+                                    static_cast<int>(dmaIndex), channelPtr->memory,
+                                    picture) == FG_OK) {
+                                descriptor.captureFacts.imageTag =
+                                    static_cast<std::uint64_t>(imageTag);
+                            }
+                            std::uint64_t timestampTicks = 0;
+                            if (Fg_getParameterEx(handle, FG_TIMESTAMP_LONG, &timestampTicks,
+                                    static_cast<int>(dmaIndex), channelPtr->memory,
+                                    picture) == FG_OK) {
+                                descriptor.captureFacts.timestampTicks = timestampTicks;
+                            }
+                            std::uint64_t timestampFrequency = 0;
+                            if (Fg_getParameterEx(handle, FG_TIMESTAMP_LONG_FREQUENCY,
+                                    &timestampFrequency, 0, nullptr, 0) == FG_OK) {
+                                descriptor.captureFacts.timestampFrequency = timestampFrequency;
+                            }
+                        }
+
                         class DmaCopyGate final : public FramegrabberDetail::CaptureCopyGate
                         {
                         public:

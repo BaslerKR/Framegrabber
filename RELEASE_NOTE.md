@@ -1,5 +1,7 @@
 ## Unreleased
 
+- Publish checked immutable capture metadata and a matching revision-2 `framegrabber` package-scoped frame field dictionary on each `DeviceFrame`: preserve the same-transfer DMA source index and existing capture sequence, encode SDK `FG_IMAGE_NUMBER`, `FG_TIMESTAMP_LONG` ticks with `FG_TIMESTAMP_LONG_FREQUENCY` and `FG_IMAGE_TAG` when sampled with the transfer, omit absent facts, retain valid zero and leave non-transfer trigger or encoder state unpublished.
+
 - Deliver the frame payload and producer sequence through DeviceFrame in the device adapter. Retain an active frame callback until it returns when the consumer is cleared or replaced.
 
 - Share immutable camera feature declarations across parameter requests while the XML is unchanged. Each request still checks the current XML and observes live feature values and access gates.
