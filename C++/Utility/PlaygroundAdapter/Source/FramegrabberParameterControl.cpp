@@ -816,21 +816,18 @@ FramegrabberSourceController::Observation FramegrabberSourceController::observeA
     {
         std::lock_guard<std::mutex> lock(_observationMutex);
         retainLiveGenerationLocked(connection);
-        bool purged = false;
+        // The scope baselines above already advanced the inventory revision for a removal.
         for (auto it = _observations.begin(); it != _observations.end();)
         {
             if (it->second.target.connectionId == connection && !seen.count(it->first))
             {
                 it = _observations.erase(it);
-                purged = true;
             }
             else
             {
                 ++it;
             }
         }
-        if (purged)
-            (void)bumpInventoryRevisionLocked(connection);
     }
     return result;
 }
@@ -1374,7 +1371,8 @@ DeviceParameterResult FramegrabberSourceController::requestParameterPage(
                 {
                     std::lock_guard<std::mutex> lock(_observationMutex);
                     retainLiveGenerationLocked(filter.connectionId);
-                    bool purged = false;
+                    // The scope baselines above already advanced the inventory revision
+                    // for a removal, so dropping its observation needs no second advance.
                     for (auto it = _observations.begin(); it != _observations.end();)
                     {
                         const auto& target = it->second.target;
@@ -1383,15 +1381,12 @@ DeviceParameterResult FramegrabberSourceController::requestParameterPage(
                             && !seen.count(it->first))
                         {
                             it = _observations.erase(it);
-                            purged = true;
                         }
                         else
                         {
                             ++it;
                         }
                     }
-                    if (purged)
-                        (void)bumpInventoryRevisionLocked(filter.connectionId);
                     std::uint64_t revision = 0;
                     bool accepted = false;
                     if (!ensureInventoryRevisionLocked(filter.connectionId, &revision))
