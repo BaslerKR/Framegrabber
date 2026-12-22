@@ -570,21 +570,15 @@ DeviceParameterDescriptor FramegrabberSourceController::observeParameter(
     const std::string key = connection + "/" + result.target.scope + "/" + result.target.name;
     std::lock_guard<std::mutex> lock(_observationMutex);
     retainLiveGenerationLocked(connection);
-    const std::string scopeKey = connection + "/" + result.target.scope;
-    const bool scopeKnown = _scopeOrderBaselines.count(scopeKey) != 0;
     const auto previous = _observations.find(key);
     const bool changed = previous == _observations.end()
         || !sameObservation(previous->second, result);
+    // A changed observation advances only this descriptor's revision. Scope-order
+    // baselines notice appearances, disappearances and reorders separately.
     if (changed)
-    {
         result.revision = ++_revision;
-        if (previous != _observations.end() || scopeKnown)
-            (void)bumpInventoryRevisionLocked(connection);
-    }
     else
-    {
         result.revision = previous->second.revision;
-    }
     std::uint64_t inventoryRevision = 0;
     (void)ensureInventoryRevisionLocked(connection, &inventoryRevision);
     _observations[key] = result;
@@ -718,21 +712,13 @@ DeviceParameterDescriptor FramegrabberSourceController::observeCameraParameter(
     const std::string key = connection + "/" + result.target.scope + "/" + result.target.name;
     std::lock_guard<std::mutex> lock(_observationMutex);
     retainLiveGenerationLocked(connection);
-    const std::string scopeKey = connection + "/" + result.target.scope;
-    const bool scopeKnown = _scopeOrderBaselines.count(scopeKey) != 0;
     const auto previous = _observations.find(key);
     const bool changed = previous == _observations.end()
         || !sameObservation(previous->second, result);
     if (changed)
-    {
         result.revision = ++_revision;
-        if (previous != _observations.end() || scopeKnown)
-            (void)bumpInventoryRevisionLocked(connection);
-    }
     else
-    {
         result.revision = previous->second.revision;
-    }
     std::uint64_t inventoryRevision = 0;
     (void)ensureInventoryRevisionLocked(connection, &inventoryRevision);
     _observations[key] = result;
@@ -875,11 +861,9 @@ FramegrabberSourceController::cameraDeclarations(const Transport transport,
     auto parsed = std::make_shared<const CameraDeclarations>(parseCameraFeatureDeclarations(xml));
     std::lock_guard<std::mutex> lock(_observationMutex);
     retainLiveGenerationLocked(connection);
-    const auto existing = _cameraDeclarations.find(key);
-    const bool replaced = existing != _cameraDeclarations.end() && existing->second.xml != xml;
     _cameraDeclarations.insert_or_assign(key, CameraDeclarationCacheEntry{std::move(xml), parsed});
-    if (replaced)
-        (void)bumpInventoryRevisionLocked(connection);
+    // No inventory bump here: the caller's scope-order baseline advances the
+    // revision only when the replaced tree changes the ordered exact targets.
     return parsed;
 }
 
@@ -969,13 +953,6 @@ bool FramegrabberSourceController::bumpInventoryRevisionLocked(const std::string
     if (!nextInventoryRevisionLocked(&next)) return false;
     _connectionInventoryRevisions[connection] = next;
     return true;
-}
-
-void FramegrabberSourceController::bumpInventoryRevision(const std::string& connection)
-{
-    if (connection.empty()) return;
-    std::lock_guard<std::mutex> lock(_observationMutex);
-    (void)bumpInventoryRevisionLocked(connection);
 }
 
 void FramegrabberSourceController::markScopeOrder(const std::string& connection,
@@ -1710,8 +1687,8 @@ DeviceParameterResult FramegrabberSourceController::requestParameter(
                 result.descriptor.reset();
             }
         }
-        if (dispatched && result.effect != DeviceParameterEffect::None)
-            bumpInventoryRevision(target.connectionId);
+        // A write or execute does not advance the inventory revision by itself; a
+        // target-list change it caused is noticed by the next observation.
         if (_backend.endControl) _backend.endControl();
         if (dispatched && appletDma)
             trackAppletParameterEffect(result.effect);

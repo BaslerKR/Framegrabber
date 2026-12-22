@@ -252,8 +252,6 @@ private:
     /** @brief Copies one complete snapshot from the current observations. */
     DeviceParameterChange snapshotChange(const std::string& connection,
                                          const std::string& subscriptionId) const;
-    /** @brief Advances one connection's coherent parameter inventory revision. */
-    void bumpInventoryRevision(const std::string& connection);
     /** @brief Records one live scope's ordered descriptor keys and invalidates on reorder. */
     void markScopeOrder(const std::string& connection, const std::string& scope,
                         std::vector<std::string> keys);

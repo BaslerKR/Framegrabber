@@ -1712,36 +1712,81 @@ void FramegrabberControllerTests::scopedParameterQueryCoversFiltersPaginationAnd
     QVERIFY2(deviceParameterQueryPageValid(appletScope, first.page.continuation,
         second.page, &pageReason), pageReason.c_str());
 
-    // A changed leaf in the observed scope invalidates an older continuation, even when the
-    // changed descriptor is on a later page.
+    // A write between pages changes only the written descriptor's revision: the
+    // continuation stays valid and page 2 follows without a gap or duplicate.
+    const auto firstWidth = first.page.parameters.front();
+    QCOMPARE(firstWidth.target.name, std::string("Width"));
+    Sink<DeviceParameterResult> widthWrite;
+    QCOMPARE(controller.requestWriteParameter(firstWidth.target, std::int64_t(700), std::nullopt,
+        widthWrite.completion()).error, DeviceParameterError::None);
+    QVERIFY(widthWrite.wait());
+    const auto widthWriteResult = widthWrite.take();
+    QCOMPARE(widthWriteResult.error, DeviceParameterError::None);
+    QCOMPARE(widthWriteResult.effect, DeviceParameterEffect::Applied);
+    QVERIFY(widthWriteResult.descriptor && widthWriteResult.descriptor->value);
+    QCOMPARE(std::get<std::int64_t>(*widthWriteResult.descriptor->value), std::int64_t(700));
+    QVERIFY(widthWriteResult.descriptor->revision > firstWidth.revision);
+    auto afterWrite = runQuery(controller, appletScope, first.page.continuation);
+    QCOMPARE(afterWrite.callbacks, 1);
+    QCOMPARE(afterWrite.page.result.error, DeviceParameterError::None);
+    QCOMPARE(afterWrite.page.revision, first.page.revision);
+    QCOMPARE(afterWrite.page.offset, std::uint64_t{128});
+    QCOMPARE(afterWrite.page.parameters.size(), std::size_t{7});
+    QCOMPARE(afterWrite.page.parameters.front().target.name, std::string("P123"));
+    QVERIFY(!afterWrite.page.continuation);
+    QVERIFY2(deviceParameterQueryPageValid(appletScope, first.page.continuation,
+        afterWrite.page, &pageReason), pageReason.c_str());
+
+    // A value changed on its own in the observed scope also keeps the older
+    // continuation valid, even when the changed descriptor is on another page.
     {
         std::lock_guard<std::mutex> lock(fake.state.mutex);
         fake.state.integers[1] = 641;
     }
-    auto stale = runQuery(controller, appletScope, first.page.continuation);
-    QCOMPARE(stale.callbacks, 1);
-    QCOMPARE(stale.page.result.error, DeviceParameterError::Conflict);
-    QCOMPARE(stale.page.result.effect, DeviceParameterEffect::None);
-    QVERIFY(!stale.page.result.descriptor);
-    QVERIFY(stale.page.parameters.empty());
-    QVERIFY(!stale.page.continuation);
+    auto continued = runQuery(controller, appletScope, first.page.continuation);
+    QCOMPARE(continued.callbacks, 1);
+    QCOMPARE(continued.page.result.error, DeviceParameterError::None);
+    QCOMPARE(continued.page.result.effect, DeviceParameterEffect::None);
+    QVERIFY(!continued.page.result.descriptor);
+    QCOMPARE(continued.page.revision, first.page.revision);
+    QCOMPARE(continued.page.offset, std::uint64_t{128});
+    QCOMPARE(continued.page.parameters.size(), std::size_t{7});
+    QVERIFY(!continued.page.continuation);
     QVERIFY2(deviceParameterQueryPageValid(appletScope, first.page.continuation,
-        stale.page, &pageReason), pageReason.c_str());
+        continued.page, &pageReason), pageReason.c_str());
 
     auto changed = runQuery(controller, appletScope);
     QCOMPARE(changed.page.result.error, DeviceParameterError::None);
-    QVERIFY(changed.page.revision != first.page.revision);
+    QCOMPARE(changed.page.revision, first.page.revision);
     QVERIFY(changed.page.continuation.has_value());
     const auto* changedWidth = findParameter(changed.page.parameters, "Applet:0", "Width");
     QVERIFY(changedWidth && changedWidth->value);
     QCOMPARE(std::get<std::int64_t>(*changedWidth->value), std::int64_t(641));
+    QVERIFY(changedWidth->revision > widthWriteResult.descriptor->revision);
 
+    // A display-name change is a descriptor field, not a target identity change:
+    // the continuation stays valid at the same inventory revision.
     {
         std::lock_guard<std::mutex> lock(fake.state.mutex);
         auto& paging = fake.state.appletModel.back();
         paging.children.back().displayName = "RenamedLast";
     }
-    stale = runQuery(controller, appletScope, changed.page.continuation);
+    auto continuedRenamed = runQuery(controller, appletScope, changed.page.continuation);
+    QCOMPARE(continuedRenamed.page.result.error, DeviceParameterError::None);
+    QCOMPARE(continuedRenamed.page.revision, first.page.revision);
+    QCOMPARE(continuedRenamed.page.offset, std::uint64_t{128});
+    QCOMPARE(continuedRenamed.page.parameters.size(), std::size_t{7});
+    QVERIFY(!continuedRenamed.page.continuation);
+    QVERIFY2(deviceParameterQueryPageValid(appletScope, changed.page.continuation,
+        continuedRenamed.page, &pageReason), pageReason.c_str());
+
+    // Removing a target changes the ordered exact-target list and refuses the
+    // earlier continuation with Conflict.
+    {
+        std::lock_guard<std::mutex> lock(fake.state.mutex);
+        fake.state.appletModel.back().children.pop_back();
+    }
+    auto stale = runQuery(controller, appletScope, changed.page.continuation);
     QCOMPARE(stale.page.result.error, DeviceParameterError::Conflict);
     QVERIFY(stale.page.parameters.empty());
     QVERIFY(!stale.page.continuation);
@@ -2202,19 +2247,40 @@ void FramegrabberControllerTests::parameterQueryRevisionExhaustionFailsClosed()
         std::lock_guard<std::mutex> lock(fake.state.mutex);
         fake.state.integers[1] = 642;
     }
+    // A value-only change needs no new inventory revision, so it succeeds at the
+    // boundary counter with only the leaf revision advancing.
     auto lastRevision = runQuery(controller, filter);
     QCOMPARE(lastRevision.admission.error, DeviceParameterError::None);
     QCOMPARE(lastRevision.callbacks, 1);
     QCOMPARE(lastRevision.page.result.error, DeviceParameterError::None);
-    QCOMPARE(lastRevision.page.revision, maximum);
+    QCOMPARE(lastRevision.page.revision, initial.page.revision);
+    QVERIFY(lastRevision.page.parameters.front().value);
+    QCOMPARE(std::get<std::int64_t>(*lastRevision.page.parameters.front().value), std::int64_t(642));
+    QVERIFY(lastRevision.page.parameters.front().revision
+        > initial.page.parameters.front().revision);
     auto revisionState = FramegrabberControllerTestAccess::inventoryRevisionState(controller);
-    QCOMPARE(revisionState.first, maximum);
+    QCOMPARE(revisionState.first, maximum - 1);
     QVERIFY(!revisionState.second);
 
-    // The next change cannot allocate another revision; fail closed without wrapping to zero.
+    // Removing a target allocates the maximum revision; the next target change
+    // cannot allocate another revision and fails closed without wrapping to zero.
     {
         std::lock_guard<std::mutex> lock(fake.state.mutex);
-        fake.state.integers[1] = 643;
+        auto& deviceCategory = fake.state.appletModel.back();
+        QCOMPARE(deviceCategory.children.back().accessName, std::string("Gain"));
+        deviceCategory.children.pop_back();
+    }
+    auto atMaximum = runQuery(controller, filter);
+    QCOMPARE(atMaximum.page.result.error, DeviceParameterError::None);
+    QCOMPARE(atMaximum.page.revision, maximum);
+    revisionState = FramegrabberControllerTestAccess::inventoryRevisionState(controller);
+    QCOMPARE(revisionState.first, maximum);
+    QVERIFY(!revisionState.second);
+    {
+        std::lock_guard<std::mutex> lock(fake.state.mutex);
+        auto& deviceCategory = fake.state.appletModel.back();
+        QCOMPARE(deviceCategory.children.back().accessName, std::string("Model"));
+        deviceCategory.children.pop_back();
     }
     auto exhausted = runQuery(controller, filter);
     QCOMPARE(exhausted.admission.error, DeviceParameterError::None);

@@ -1007,9 +1007,9 @@ void FramegrabberSourceController::registerCallbacks()
             {
                 _isGrabbing.store(on, std::memory_order_release);
                 emit diagnosticAcquisitionChanged(on, QStringLiteral("framegrabber"));
-                invalidateLiveInventory();
                 // Writability is re-observed after acquisition changes; never cached from a
-                // locked state and never deferred to a GUI timer.
+                // locked state and never deferred to a GUI timer. That descriptor change
+                // does not advance the inventory revision.
                 wakeObservation(false);
             }
             else if (status == Framegrabber::ConnectionStatus && on && guard)
@@ -1049,11 +1049,12 @@ void FramegrabberSourceController::registerCallbacks()
         });
 
     // The panel and the API observe the same node replacements; reopen is not required.
+    // A node update reports a descriptor change (for example a write), not an
+    // inventory change; the woken observation's baselines decide that.
     _nodeCallbackId = _framegrabber->registerNodeUpdatedCallback(
         [this](Framegrabber::FeatureSource, Framegrabber::CameraTransport,
                unsigned int, const std::string&)
         {
-            invalidateLiveInventory();
             wakeObservation(false);
         });
 
