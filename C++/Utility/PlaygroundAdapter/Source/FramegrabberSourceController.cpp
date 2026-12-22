@@ -1007,12 +1007,14 @@ void FramegrabberSourceController::registerCallbacks()
             {
                 _isGrabbing.store(on, std::memory_order_release);
                 emit diagnosticAcquisitionChanged(on, QStringLiteral("framegrabber"));
+                invalidateLiveInventory();
                 // Writability is re-observed after acquisition changes; never cached from a
                 // locked state and never deferred to a GUI timer.
                 wakeObservation(false);
             }
             else if (status == Framegrabber::ConnectionStatus && on && guard)
             {
+                invalidateLiveInventory();
                 // A newly loaded applet can change the DMA topology.
                 QMetaObject::invokeMethod(this, [guard]
                 {
@@ -1028,6 +1030,7 @@ void FramegrabberSourceController::registerCallbacks()
             }
             else if (status == Framegrabber::ConnectionStatus)
             {
+                invalidateLiveInventory();
                 QMetaObject::invokeMethod(this, [guard]
                 {
                     if (guard) guard->publishPanelObservation();
@@ -1036,6 +1039,7 @@ void FramegrabberSourceController::registerCallbacks()
             }
             else if (status == Framegrabber::ConfigurationStatus && guard)
             {
+                invalidateLiveInventory();
                 QMetaObject::invokeMethod(this, [guard]
                 {
                     if (guard) guard->publishPanelObservation();
@@ -1049,6 +1053,7 @@ void FramegrabberSourceController::registerCallbacks()
         [this](Framegrabber::FeatureSource, Framegrabber::CameraTransport,
                unsigned int, const std::string&)
         {
+            invalidateLiveInventory();
             wakeObservation(false);
         });
 
@@ -1673,6 +1678,12 @@ ApiResult<void> FramegrabberSourceController::admitControl(
                     loadMessage(name, arguments.value("configuration").toString()), 1, 1, false});
         }
         if (backend->endControl) backend->endControl();
+        if (name == QLatin1String("framegrabber.applet-load")
+            || name == QLatin1String("framegrabber.applet-load-file")
+            || name == QLatin1String("framegrabber.configuration-load")
+            || name == QLatin1String("framegrabber.cameras-refresh")
+            || name == kDisconnect)
+            invalidateLiveInventory();
         if (!failure)
         {
             if (name == QLatin1String("framegrabber.applet-load")
@@ -1922,6 +1933,7 @@ DeviceConnectionResult FramegrabberSourceController::requestConnect(std::string 
                 "Unexpected frame grabber opening failure.", DeviceConnectionEffect::Unknown, std::nullopt};
         }
         if (backend->endControl) backend->endControl();
+        invalidateLiveInventory();
         if (result.effect == DeviceConnectionEffect::Applied)
         {
             resetConfigurationTracking();
@@ -2073,6 +2085,8 @@ void FramegrabberSourceController::observeAndPublish(const bool snapshot)
         _observations.clear();
         _publishedObservations.clear();
         _cameraDeclarations.clear();
+        _connectionInventoryRevisions.clear();
+        _observedScopes.clear();
         return;
     }
     const std::string current = connectionId().toStdString();
@@ -2095,6 +2109,8 @@ void FramegrabberSourceController::observeAndPublish(const bool snapshot)
         _observations.clear();
         _publishedObservations.clear();
         _cameraDeclarations.clear();
+        _connectionInventoryRevisions.clear();
+        _observedScopes.clear();
         snapshotRequired = true;
     }
     const Observation observed = observeAll(current, true);

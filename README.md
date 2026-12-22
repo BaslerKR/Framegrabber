@@ -63,6 +63,21 @@ The optional Playground device plugin is a separate MODULE. Enable `FRAMEGRABBER
   serialization, waits for accepted control work to settle without holding the
   shared gate, and caches camera feature XML only while its content is
   unchanged so a refresh or camera reconnect replaces the tree.
+- **Scoped query.** `FramegrabberSourceController` implements the optional
+  read-only `IDeviceParameterQuery/1.0` capability on the same control gate and
+  worker path as scalar parameter requests. A query resolves only the requested
+  live `connectionId` and exact case-sensitive `Applet:<dma>` or
+  `Camera:<transport>:<dma>` scope, with an optional exact case-sensitive name
+  (no wildcard, alias or child-scope expansion). It observes the requested scope
+  through the same native applet/camera observation and cached descriptor state,
+  preserves owner order, access, errors, limits and units, and returns at most
+  128 copied descriptors per page with a continuation bound to the exact
+  filter, nonzero connection inventory revision and next offset. The inventory
+  revision advances when an observed descriptor changes or disappears, when the
+  applet/camera tree or configuration is replaced, and on reconnect; stale
+  continuations are refused instead of splicing snapshots. Queries do not
+  change selectors, acquisition or device state, do not call the full-inventory
+  operation, and expose no batch, event or structured-value capability.
 
 ### Capture metadata
 

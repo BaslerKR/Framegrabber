@@ -1,5 +1,7 @@
 ## Unreleased
 
+- Adopt the optional read-only `IDeviceParameterQuery/1.0` contract: answer bounded exact connection/scope/name pages (case-sensitive, no wildcard or full-inventory fallback) through the same control gate and native observation as scalar parameters; bind continuations to a coherent per-connection inventory revision that advances on descriptor, applet/camera-tree and reconnect changes. Only this optional capability is added; batch, event and structured-value support remain absent.
+
 - Publish checked immutable capture metadata and a matching revision-2 `framegrabber` package-scoped frame field dictionary on each `DeviceFrame`: preserve the same-transfer DMA source index and existing capture sequence, encode SDK `FG_IMAGE_NUMBER`, `FG_TIMESTAMP_LONG` ticks with `FG_TIMESTAMP_LONG_FREQUENCY` and `FG_IMAGE_TAG` when sampled with the transfer, omit absent facts, retain valid zero and leave non-transfer trigger or encoder state unpublished.
 
 - Deliver the frame payload and producer sequence through DeviceFrame in the device adapter. Retain an active frame callback until it returns when the consumer is cleared or replaced.

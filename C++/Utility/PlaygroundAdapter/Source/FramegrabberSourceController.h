@@ -6,6 +6,7 @@
 #include "DeviceRuntime/Contract/DeviceImageDiagnostics.h"
 #include "DeviceRuntime/Contract/DeviceObservationControl.h"
 #include "DeviceRuntime/Contract/DeviceParameterControl.h"
+#include "DeviceRuntime/Contract/DeviceParameterQuery.h"
 #include "DeviceRuntime/Contract/FrameContextClient.h"
 #include "Framegrabber.h"
 #include "FramegrabberParameterNotifications.h"
@@ -23,6 +24,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -64,12 +66,13 @@ class FramegrabberSourceController final
       public IToolExecution,
       public IDeviceConnectionControl,
       public IDeviceParameterControl,
+      public IDeviceParameterQuery,
       public IDeviceObservationControl,
       public IFrameContextClient,
       public IDeviceFrameFieldDictionary
 {
     Q_OBJECT
-    Q_INTERFACES(IToolProvider IToolExecution IDeviceConnectionControl IDeviceParameterControl IDeviceObservationControl IFrameContextClient IDeviceFrameFieldDictionary)
+    Q_INTERFACES(IToolProvider IToolExecution IDeviceConnectionControl IDeviceParameterControl IDeviceParameterQuery IDeviceObservationControl IFrameContextClient IDeviceFrameFieldDictionary)
 
 public:
     void setFrameContextSource(std::shared_ptr<GraphicsFrameContextSource> source) override;
@@ -124,6 +127,10 @@ public:
     DeviceParameterResult requestExecuteParameter(DeviceParameterTarget target,
         std::optional<std::uint64_t> expectedRevision,
         IDeviceParameterControl::Completion completion) override;
+    /** @brief Copies one bounded exact connection/scope/name page at the current live state. */
+    DeviceParameterResult requestParameterPage(DeviceParameterQueryFilter filter,
+        std::optional<DeviceParameterQueryContinuation> continuation,
+        PageCompletion completion) override;
     /** @brief Starts one module-owned observation subscription and its initial snapshot. */
     DeviceParameterResult requestParameterChanges(std::string connectionId,
         std::string subscriptionId, ChangeListener delivery) override;
@@ -245,6 +252,12 @@ private:
     /** @brief Copies one complete snapshot from the current observations. */
     DeviceParameterChange snapshotChange(const std::string& connection,
                                          const std::string& subscriptionId) const;
+    /** @brief Advances one connection's coherent parameter inventory revision. */
+    void bumpInventoryRevision(const std::string& connection);
+    /** @brief Marks one connection/scope as having an observed baseline. */
+    void markScopeObserved(const std::string& connection, const std::string& scope);
+    /** @brief Advances the current live connection's inventory revision, if connected. */
+    void invalidateLiveInventory();
     /** @brief Publishes the current Applet/MCF state, or clears it while disconnected. */
     void publishPanelObservation();
     /** @brief Publishes the cleared snapshot once a real snapshot existed. */
@@ -324,6 +337,11 @@ private:
     std::map<std::string, DeviceParameterDescriptor> _observations;
     /** @brief Descriptors as last delivered to subscriptions; never the request-path cache. */
     std::map<std::string, DeviceParameterDescriptor> _publishedObservations;
+    /** @brief Per-connection coherent inventory revisions, protected by _observationMutex. */
+    std::map<std::string, std::uint64_t> _connectionInventoryRevisions;
+    std::uint64_t _inventoryRevisionCounter = 0;
+    /** @brief Connection/scope keys whose descriptor baseline has been observed. */
+    std::set<std::string> _observedScopes;
     /** @brief Feature XML and its parsed tree per connection, transport and DMA channel. */
     std::map<std::string, CameraDeclarationCacheEntry> _cameraDeclarations;
     std::atomic<std::uint64_t> _revision{0};

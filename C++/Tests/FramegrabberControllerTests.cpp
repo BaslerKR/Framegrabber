@@ -44,6 +44,8 @@ private slots:
     void configurationPathParserHandlesSdkFormatting();
     void nonCatalogAppletMetadataGatesCameraControl();
     void boardlessLoadsUseTheSessionBoard();
+    void scopedParameterQueryCoversFiltersPaginationAndInvalidation();
+    void parameterQueryCallbackDrainsBeforeTeardown();
     void parameterTreeCoversAppletAndCameraScopes();
     void parameterWriteRefusesUnrepresentableSdkType();
     void parameterChangesDeliverSnapshotAndDelta();
@@ -142,6 +144,42 @@ ConnectOutcome connectBoard(FramegrabberSourceController& controller)
     if (outcome.result.error != DeviceConnectionError::None)
         outcome.error = QString::fromStdString(outcome.result.message);
     return outcome;
+}
+
+struct QueryOutcome
+{
+    DeviceParameterResult admission;
+    DeviceParameterQueryPage page;
+    int callbacks = 0;
+    bool completed = false;
+};
+
+QueryOutcome runQuery(FramegrabberSourceController& controller,
+                      DeviceParameterQueryFilter filter,
+                      std::optional<DeviceParameterQueryContinuation> continuation = std::nullopt)
+{
+    auto state = std::make_shared<QueryOutcome>();
+    auto sink = std::make_shared<Sink<DeviceParameterQueryPage>>();
+    state->admission = controller.requestParameterPage(filter, std::move(continuation),
+        [state, sink](DeviceParameterQueryPage page) {
+            ++state->callbacks;
+            auto deliver = sink->completion();
+            deliver(std::move(page));
+        });
+    if (state->admission.error == DeviceParameterError::None)
+    {
+        state->completed = sink->wait();
+        if (state->completed) state->page = sink->take();
+    }
+    return *state;
+}
+
+bool parameterTargetEquals(const DeviceParameterDescriptor& descriptor,
+                           const std::string& connection, const std::string& scope,
+                           const std::string& name)
+{
+    return descriptor.target.connectionId == connection && descriptor.target.scope == scope
+        && descriptor.target.name == name && descriptor.target.selectors.empty();
 }
 
 const ToolDescriptor* findDescriptor(const QList<ToolDescriptor>& descriptors, const char* name)
@@ -1494,6 +1532,327 @@ void FramegrabberControllerTests::boardlessLoadsUseTheSessionBoard()
         std::lock_guard<std::mutex> lock(fake.state.mutex);
         QCOMPARE(fake.state.loadedBoard, std::string("Test Board (SN1)"));
     }
+}
+
+void FramegrabberControllerTests::scopedParameterQueryCoversFiltersPaginationAndInvalidation()
+{
+    FramegrabberTestBackend fake;
+    FramegrabberSourceController controller(nullptr);
+    FramegrabberControllerTestAccess::install(controller, fake);
+    QVERIFY(qobject_cast<IDeviceParameterQuery*>(&controller) != nullptr);
+    QVERIFY(qobject_cast<IDeviceParameterControl*>(&controller) != nullptr);
+
+    auto refused = runQuery(controller, {"connection", "Applet:0", ""});
+    QCOMPARE(refused.admission.error, DeviceParameterError::Disconnected);
+    QCOMPARE(refused.callbacks, 0);
+
+    const auto connected = connectBoard(controller);
+    QVERIFY2(connected.error.isEmpty(), qPrintable(connected.error));
+    const std::string connection = connected.result.state->connectionId;
+
+    refused = runQuery(controller, {connection, "", "Width"});
+    QCOMPARE(refused.admission.error, DeviceParameterError::InvalidArgument);
+    QCOMPARE(refused.callbacks, 0);
+    refused = runQuery(controller, {connection, "Applet:0", "Width"},
+        DeviceParameterQueryContinuation{{connection, "Applet:0", "Width"}, 0, 1});
+    QCOMPARE(refused.admission.error, DeviceParameterError::InvalidArgument);
+    QCOMPARE(refused.callbacks, 0);
+    refused = runQuery(controller, {connection, "Applet:0", "Width"},
+        DeviceParameterQueryContinuation{{connection, "Applet:0", "Width"}, 1, 0});
+    QCOMPARE(refused.admission.error, DeviceParameterError::InvalidArgument);
+    QCOMPARE(refused.callbacks, 0);
+    refused = runQuery(controller, {"wrong-connection", "Applet:0", ""});
+    QCOMPARE(refused.admission.error, DeviceParameterError::Conflict);
+    QCOMPARE(refused.callbacks, 0);
+
+    const DeviceParameterQueryFilter exactFilter{connection, "Applet:0", "Width"};
+    auto outcome = runQuery(controller, exactFilter);
+    QCOMPARE(outcome.admission.error, DeviceParameterError::None);
+    QCOMPARE(outcome.callbacks, 1);
+    QVERIFY(outcome.completed);
+    std::string pageReason;
+    QVERIFY2(deviceParameterQueryPageValid(exactFilter, std::nullopt, outcome.page, &pageReason),
+        pageReason.c_str());
+    QCOMPARE(outcome.page.result.error, DeviceParameterError::None);
+    QCOMPARE(outcome.page.result.effect, DeviceParameterEffect::None);
+    QVERIFY(!outcome.page.result.descriptor);
+    QCOMPARE(outcome.page.connectionId, connection);
+    QVERIFY(outcome.page.revision > 0);
+    QCOMPARE(outcome.page.offset, std::uint64_t{0});
+    QCOMPARE(outcome.page.parameters.size(), std::size_t{1});
+    QVERIFY(!outcome.page.continuation);
+    QVERIFY(parameterTargetEquals(outcome.page.parameters.front(), connection, "Applet:0", "Width"));
+    QCOMPARE(outcome.page.parameters.front().kind, DeviceParameterKind::Integer);
+    QVERIFY(outcome.page.parameters.front().value);
+    QCOMPARE(std::get<std::int64_t>(*outcome.page.parameters.front().value), std::int64_t(640));
+
+    outcome = runQuery(controller, {connection, "applet:0", "Width"});
+    QCOMPARE(outcome.callbacks, 1);
+    QCOMPARE(outcome.page.result.error, DeviceParameterError::None);
+    QVERIFY(outcome.page.parameters.empty());
+    QVERIFY(!outcome.page.continuation);
+    outcome = runQuery(controller, {connection, "Applet:0", "width"});
+    QCOMPARE(outcome.page.result.error, DeviceParameterError::None);
+    QVERIFY(outcome.page.parameters.empty());
+    outcome = runQuery(controller, {connection, "Applet:0", "*"});
+    QCOMPARE(outcome.page.result.error, DeviceParameterError::None);
+    QVERIFY(outcome.page.parameters.empty());
+    outcome = runQuery(controller, {connection, "Applet:*", ""});
+    QCOMPARE(outcome.page.result.error, DeviceParameterError::None);
+    QVERIFY(outcome.page.parameters.empty());
+
+    outcome = runQuery(controller, {connection, "Applet:0", ""});
+    QCOMPARE(outcome.page.result.error, DeviceParameterError::None);
+    QCOMPARE(outcome.callbacks, 1);
+    QCOMPARE(outcome.page.parameters.size(), std::size_t{5});
+    QCOMPARE(outcome.page.parameters[0].target.name, std::string("Width"));
+    QCOMPARE(outcome.page.parameters[1].target.name, std::string("Mode"));
+    QCOMPARE(outcome.page.parameters[2].target.name, std::string("Acquire"));
+    QCOMPARE(outcome.page.parameters[3].target.name, std::string("Model"));
+    QCOMPARE(outcome.page.parameters[4].target.name, std::string("Gain"));
+    QVERIFY(deviceParameterQueryPageValid({connection, "Applet:0", ""}, std::nullopt,
+        outcome.page, &pageReason));
+
+    const DeviceParameterQueryFilter allFilter{connection, "", ""};
+    outcome = runQuery(controller, allFilter);
+    QCOMPARE(outcome.page.result.error, DeviceParameterError::None);
+    QVERIFY2(deviceParameterQueryPageValid(allFilter, std::nullopt, outcome.page, &pageReason),
+        pageReason.c_str());
+    int appletZeroWidth = 0;
+    int appletOneWidth = 0;
+    int cameraWidth = 0;
+    for (const auto& descriptor : outcome.page.parameters)
+    {
+        if (descriptor.target.name != "Width") continue;
+        if (descriptor.target.scope == "Applet:0") ++appletZeroWidth;
+        else if (descriptor.target.scope == "Applet:1") ++appletOneWidth;
+        else if (descriptor.target.scope == "Camera:cxp:0") ++cameraWidth;
+    }
+    QCOMPARE(appletZeroWidth, 1);
+    QCOMPARE(appletOneWidth, 1);
+    QCOMPARE(cameraWidth, 1);
+
+    const DeviceParameterQueryFilter cameraFilter{connection, "Camera:cxp:0", "Width"};
+    outcome = runQuery(controller, cameraFilter);
+    QCOMPARE(outcome.page.result.error, DeviceParameterError::None);
+    QVERIFY2(deviceParameterQueryPageValid(cameraFilter, std::nullopt, outcome.page, &pageReason),
+        pageReason.c_str());
+    QCOMPARE(outcome.page.parameters.size(), std::size_t{1});
+    QCOMPARE(outcome.page.parameters.front().unit, std::string("px"));
+    QVERIFY(outcome.page.parameters.front().value);
+    QCOMPARE(std::get<std::int64_t>(*outcome.page.parameters.front().value), std::int64_t(1280));
+
+    // Add enough exact-scope features to require more than one bounded page.
+    {
+        std::lock_guard<std::mutex> lock(fake.state.mutex);
+        Framegrabber::AppletFeatureNode paging;
+        paging.name = "Paging";
+        paging.displayName = "Paging";
+        paging.kind = Framegrabber::AppletFeatureKind::Category;
+        for (int index = 0; index < 130; ++index)
+        {
+            Framegrabber::AppletFeatureNode node;
+            node.name = "P" + std::to_string(index);
+            node.accessName = node.name;
+            node.displayName = node.name;
+            node.parameterId = 3;
+            node.kind = Framegrabber::AppletFeatureKind::Command;
+            node.readable = false;
+            node.writable = true;
+            paging.children.push_back(std::move(node));
+        }
+        fake.state.appletModel.push_back(std::move(paging));
+    }
+
+    const DeviceParameterQueryFilter appletScope{connection, "Applet:0", ""};
+    auto first = runQuery(controller, appletScope);
+    QCOMPARE(first.page.result.error, DeviceParameterError::None);
+    QCOMPARE(first.callbacks, 1);
+    QCOMPARE(first.page.parameters.size(), std::size_t{128});
+    QCOMPARE(first.page.offset, std::uint64_t{0});
+    QVERIFY(first.page.revision > 0);
+    QVERIFY(first.page.continuation.has_value());
+    QCOMPARE(first.page.continuation->revision, first.page.revision);
+    QCOMPARE(first.page.continuation->nextOffset, std::uint64_t{128});
+    QCOMPARE(first.page.parameters.front().target.name, std::string("Width"));
+    QCOMPARE(first.page.parameters.back().target.name, std::string("P122"));
+    QVERIFY2(deviceParameterQueryPageValid(appletScope, std::nullopt, first.page, &pageReason),
+        pageReason.c_str());
+
+    DeviceParameterQueryContinuation wrongFilter = *first.page.continuation;
+    wrongFilter.filter.name = "Width";
+    refused = runQuery(controller, appletScope, wrongFilter);
+    QCOMPARE(refused.admission.error, DeviceParameterError::InvalidArgument);
+    QCOMPARE(refused.callbacks, 0);
+
+    auto second = runQuery(controller, appletScope, first.page.continuation);
+    QCOMPARE(second.page.result.error, DeviceParameterError::None);
+    QCOMPARE(second.callbacks, 1);
+    QCOMPARE(second.page.revision, first.page.revision);
+    QCOMPARE(second.page.offset, std::uint64_t{128});
+    QCOMPARE(second.page.parameters.size(), std::size_t{7});
+    QCOMPARE(second.page.parameters.front().target.name, std::string("P123"));
+    QCOMPARE(second.page.parameters.back().target.name, std::string("P129"));
+    QVERIFY(!second.page.continuation);
+    QVERIFY2(deviceParameterQueryPageValid(appletScope, first.page.continuation,
+        second.page, &pageReason), pageReason.c_str());
+
+    // A changed leaf in the observed scope invalidates an older continuation, even when the
+    // changed descriptor is on a later page.
+    {
+        std::lock_guard<std::mutex> lock(fake.state.mutex);
+        fake.state.integers[1] = 641;
+    }
+    auto stale = runQuery(controller, appletScope, first.page.continuation);
+    QCOMPARE(stale.callbacks, 1);
+    QCOMPARE(stale.page.result.error, DeviceParameterError::Conflict);
+    QCOMPARE(stale.page.result.effect, DeviceParameterEffect::None);
+    QVERIFY(!stale.page.result.descriptor);
+    QVERIFY(stale.page.parameters.empty());
+    QVERIFY(!stale.page.continuation);
+    QVERIFY2(deviceParameterQueryPageValid(appletScope, first.page.continuation,
+        stale.page, &pageReason), pageReason.c_str());
+
+    auto changed = runQuery(controller, appletScope);
+    QCOMPARE(changed.page.result.error, DeviceParameterError::None);
+    QVERIFY(changed.page.revision != first.page.revision);
+    QVERIFY(changed.page.continuation.has_value());
+    const auto* changedWidth = findParameter(changed.page.parameters, "Applet:0", "Width");
+    QVERIFY(changedWidth && changedWidth->value);
+    QCOMPARE(std::get<std::int64_t>(*changedWidth->value), std::int64_t(641));
+
+    {
+        std::lock_guard<std::mutex> lock(fake.state.mutex);
+        auto& paging = fake.state.appletModel.back();
+        paging.children.back().displayName = "RenamedLast";
+    }
+    stale = runQuery(controller, appletScope, changed.page.continuation);
+    QCOMPARE(stale.page.result.error, DeviceParameterError::Conflict);
+    QVERIFY(stale.page.parameters.empty());
+    QVERIFY(!stale.page.continuation);
+
+    auto beforeRefresh = runQuery(controller, appletScope);
+    QCOMPARE(beforeRefresh.page.result.error, DeviceParameterError::None);
+    QVERIFY(beforeRefresh.page.continuation.has_value());
+    Sink<ApiResult<QJsonValue>> refreshed;
+    QCOMPARE(controller.requestTool(QStringLiteral("framegrabber.cameras-refresh"), 1,
+        QJsonObject{{QStringLiteral("connectionId"), QString::fromStdString(connection)}},
+        refreshed.completion()).succeeded(), true);
+    QVERIFY(refreshed.wait());
+    QVERIFY(refreshed.take().succeeded());
+    stale = runQuery(controller, appletScope, beforeRefresh.page.continuation);
+    QCOMPARE(stale.page.result.error, DeviceParameterError::Conflict);
+    QVERIFY(stale.page.parameters.empty());
+    QVERIFY(!stale.page.continuation);
+
+    // Reconnect/reload changes the live connection generation and refuses the old identity.
+    Sink<ApiResult<QJsonValue>> loaded;
+    QCOMPARE(controller.requestTool(QStringLiteral("framegrabber.applet-load"), 1,
+        QJsonObject{{QStringLiteral("applet"), QStringLiteral("Second")},
+                    {QStringLiteral("connectionId"), QString::fromStdString(connection)}},
+        loaded.completion()).succeeded(), true);
+    QVERIFY(loaded.wait());
+    QVERIFY(loaded.take().succeeded());
+    refused = runQuery(controller, exactFilter);
+    QCOMPARE(refused.admission.error, DeviceParameterError::Conflict);
+    QCOMPARE(refused.callbacks, 0);
+    Sink<DeviceConnectionResult> state;
+    QCOMPARE(controller.requestConnectionState(state.completion()).error,
+        DeviceConnectionError::None);
+    QVERIFY(state.wait());
+    const std::string reconnected = state.take().state->connectionId;
+    QVERIFY(!reconnected.empty());
+    QVERIFY(reconnected != connection);
+
+    const DeviceParameterQueryFilter reconnectedFilter{reconnected, "Applet:0", "Width"};
+    auto fresh = runQuery(controller, reconnectedFilter);
+    QCOMPARE(fresh.page.result.error, DeviceParameterError::None);
+    QCOMPARE(fresh.page.parameters.size(), std::size_t{1});
+    const auto target = fresh.page.parameters.front().target;
+
+    // Existing scalar control keeps its read/write/execute behavior beside the query path.
+    Sink<DeviceParameterResult> read;
+    QCOMPARE(controller.requestReadParameter(target, read.completion()).error,
+        DeviceParameterError::None);
+    QVERIFY(read.wait());
+    auto readResult = read.take();
+    QCOMPARE(readResult.error, DeviceParameterError::None);
+    QVERIFY(readResult.descriptor && readResult.descriptor->value);
+    QCOMPARE(std::get<std::int64_t>(*readResult.descriptor->value), std::int64_t(641));
+
+    Sink<DeviceParameterResult> written;
+    QCOMPARE(controller.requestWriteParameter(target, std::int64_t(800), std::nullopt,
+        written.completion()).error, DeviceParameterError::None);
+    QVERIFY(written.wait());
+    QCOMPARE(written.take().error, DeviceParameterError::None);
+    {
+        std::lock_guard<std::mutex> lock(fake.state.mutex);
+        QCOMPARE(fake.state.integers[1], std::int64_t(800));
+    }
+    const DeviceParameterQueryFilter commandFilter{reconnected, "Applet:0", "Acquire"};
+    auto commandPage = runQuery(controller, commandFilter);
+    QVERIFY(commandPage.page.parameters.size() == 1);
+    Sink<DeviceParameterResult> executed;
+    QCOMPARE(controller.requestExecuteParameter(commandPage.page.parameters.front().target,
+        std::nullopt, executed.completion()).error, DeviceParameterError::None);
+    QVERIFY(executed.wait());
+    QCOMPARE(executed.take().error, DeviceParameterError::None);
+    {
+        std::lock_guard<std::mutex> lock(fake.state.mutex);
+        QCOMPARE(fake.state.appletCommands, 1);
+    }
+}
+
+void FramegrabberControllerTests::parameterQueryCallbackDrainsBeforeTeardown()
+{
+    FramegrabberTestBackend fake;
+    auto controller = std::make_unique<FramegrabberSourceController>(nullptr);
+    FramegrabberControllerTestAccess::install(*controller, fake);
+    const auto connected = connectBoard(*controller);
+    QVERIFY2(connected.error.isEmpty(), qPrintable(connected.error));
+    const std::string connection = connected.result.state->connectionId;
+    {
+        std::lock_guard<std::mutex> lock(fake.state.mutex);
+        fake.state.blockObservation = true;
+        fake.state.observationEntered = false;
+    }
+    auto sink = std::make_shared<Sink<DeviceParameterQueryPage>>();
+    std::atomic<int> callbacks{0};
+    const DeviceParameterQueryFilter filter{connection, "Applet:0", ""};
+    const auto admission = controller->requestParameterPage(filter, std::nullopt,
+        [sink, &callbacks](DeviceParameterQueryPage page) {
+            ++callbacks;
+            auto deliver = sink->completion();
+            deliver(std::move(page));
+        });
+    QCOMPARE(admission.error, DeviceParameterError::None);
+    QVERIFY(QTest::qWaitFor([&] {
+        std::lock_guard<std::mutex> lock(fake.state.observationGateMutex);
+        return fake.state.observationEntered;
+    }, 5000));
+
+    std::atomic<bool> destroyed{false};
+    std::thread teardown([&] {
+        controller.reset();
+        destroyed.store(true, std::memory_order_release);
+    });
+    QTest::qWait(50);
+    QVERIFY(!destroyed.load(std::memory_order_acquire));
+    QCOMPARE(callbacks.load(), 0);
+    {
+        std::lock_guard<std::mutex> lock(fake.state.observationGateMutex);
+        fake.state.blockObservation = false;
+    }
+    fake.state.observationGate.notify_all();
+    teardown.join();
+    QVERIFY(destroyed.load(std::memory_order_acquire));
+    QCOMPARE(callbacks.load(), 1);
+    QVERIFY(sink->wait());
+    const auto page = sink->take();
+    std::string reason;
+    QVERIFY2(deviceParameterQueryPageValid(filter, std::nullopt, page, &reason), reason.c_str());
+    QCOMPARE(page.result.error, DeviceParameterError::None);
+    QVERIFY(!page.parameters.empty());
 }
 
 void FramegrabberControllerTests::parameterTreeCoversAppletAndCameraScopes()
