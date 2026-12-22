@@ -668,4 +668,21 @@ struct FramegrabberControllerTestAccess
     {
         controller.wakeObservation(snapshot);
     }
+
+    /** @brief Installs a controlled inventory revision allocator state for boundary tests. */
+    static void setInventoryRevisionState(FramegrabberSourceController& controller,
+                                          std::uint64_t counter, bool exhausted)
+    {
+        std::lock_guard<std::mutex> lock(controller._observationMutex);
+        controller._inventoryRevisionCounter = counter;
+        controller._inventoryRevisionExhausted = exhausted;
+    }
+
+    /** @brief Reads the current inventory revision allocator state. */
+    static std::pair<std::uint64_t, bool> inventoryRevisionState(
+        const FramegrabberSourceController& controller)
+    {
+        std::lock_guard<std::mutex> lock(controller._observationMutex);
+        return {controller._inventoryRevisionCounter, controller._inventoryRevisionExhausted};
+    }
 };

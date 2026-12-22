@@ -282,10 +282,11 @@ if(FRAMEGRABBER_BUILD_PLAYGROUND_PLUGIN)
 
         if(FRAMEGRABBER_BUILD_PLAYGROUND_LOOPBACK_TESTS)
             if(NOT FRAMEGRABBER_PLAYGROUND_SOURCE_DIR OR NOT EXISTS
-               "${FRAMEGRABBER_PLAYGROUND_SOURCE_DIR}/src/DeviceRuntime/Protocol/DeviceParameterLoopback.cpp")
+               "${FRAMEGRABBER_PLAYGROUND_SOURCE_DIR}/modules/DeviceRuntime/src/DeviceRuntime/Protocol/DeviceParameterLoopback.cpp")
                 message(FATAL_ERROR
                     "[Framegrabber] FRAMEGRABBER_BUILD_PLAYGROUND_LOOPBACK_TESTS=ON requires "
-                    "FRAMEGRABBER_PLAYGROUND_SOURCE_DIR to name a Playground checkout."
+                    "FRAMEGRABBER_PLAYGROUND_SOURCE_DIR to name a Playground checkout "
+                    "with the DeviceRuntime module sources."
                 )
             endif()
             add_executable(FramegrabberParameterLoopbackTests
@@ -295,21 +296,23 @@ if(FRAMEGRABBER_BUILD_PLAYGROUND_PLUGIN)
                 Utility/PlaygroundAdapter/Source/FramegrabberParameterControl.cpp
                 Utility/PlaygroundAdapter/Source/FramegrabberParameterNotifications.cpp
                 Utility/PlaygroundAdapter/Source/FramegrabberParameterNotifications.h
-                "${FRAMEGRABBER_PLAYGROUND_SOURCE_DIR}/src/DeviceRuntime/Protocol/DeviceParameterLoopback.cpp"
-                "${FRAMEGRABBER_PLAYGROUND_SOURCE_DIR}/src/DeviceRuntime/Protocol/DeviceParameterService.cpp"
-                "${FRAMEGRABBER_PLAYGROUND_SOURCE_DIR}/src/DeviceRuntime/Protocol/DeviceRuntimeProtocol.cpp"
-                "${FRAMEGRABBER_PLAYGROUND_SOURCE_DIR}/src/DeviceRuntime/Contract/AbstractSourceController.h"
+                "${FRAMEGRABBER_PLAYGROUND_SOURCE_DIR}/modules/DeviceRuntime/src/DeviceRuntime/Protocol/DeviceParameterLoopback.cpp"
+                "${FRAMEGRABBER_PLAYGROUND_SOURCE_DIR}/modules/DeviceRuntime/src/DeviceRuntime/Protocol/DeviceParameterService.cpp"
+                "${FRAMEGRABBER_PLAYGROUND_SOURCE_DIR}/modules/DeviceRuntime/src/DeviceRuntime/Protocol/DeviceRuntimeProtocol.cpp"
+                "${FRAMEGRABBER_PLAYGROUND_SOURCE_DIR}/modules/DeviceRuntime/src/DeviceRuntime/Contract/AbstractSourceController.h"
             )
             set_target_properties(FramegrabberParameterLoopbackTests PROPERTIES AUTOMOC ON)
             target_include_directories(FramegrabberParameterLoopbackTests PRIVATE
                 "${CMAKE_CURRENT_SOURCE_DIR}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/Utility/PlaygroundAdapter"
                 "${CMAKE_CURRENT_SOURCE_DIR}/Utility/PlaygroundAdapter/Source"
+                "${FRAMEGRABBER_PLAYGROUND_SOURCE_DIR}/modules/DeviceRuntime/src"
                 "${FRAMEGRABBER_PLAYGROUND_SOURCE_DIR}/src/Tools"
                 "${FRAMEGRABBER_PLAYGROUND_SOURCE_DIR}/src/Api"
                 "${FRAMEGRABBER_PLAYGROUND_SOURCE_DIR}/src"
             )
             target_link_libraries(FramegrabberParameterLoopbackTests PRIVATE
+                Playground::DeviceRuntimeContract
                 Framegrabber::PlaygroundAdapter
                 Qt6::Test
                 Qt6::Concurrent

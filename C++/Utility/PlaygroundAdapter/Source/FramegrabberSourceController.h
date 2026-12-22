@@ -24,7 +24,6 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -254,8 +253,18 @@ private:
                                          const std::string& subscriptionId) const;
     /** @brief Advances one connection's coherent parameter inventory revision. */
     void bumpInventoryRevision(const std::string& connection);
-    /** @brief Marks one connection/scope as having an observed baseline. */
-    void markScopeObserved(const std::string& connection, const std::string& scope);
+    /** @brief Records one observed scope's ordered descriptor keys and invalidates on reorder. */
+    void markScopeOrder(const std::string& connection, const std::string& scope,
+                        std::vector<std::string> keys);
+    /** @brief Whether another nonzero inventory revision can be allocated; sticky on exhaustion. */
+    bool inventoryRevisionAvailableLocked();
+    /** @brief Allocates the next unique nonzero inventory revision; caller holds _observationMutex. */
+    bool nextInventoryRevisionLocked(std::uint64_t* revision);
+    /** @brief Allocates or reads one connection's coherent inventory revision. */
+    bool ensureInventoryRevisionLocked(const std::string& connection,
+                                       std::uint64_t* revision);
+    /** @brief Advances one connection's revision; false and sticky exhaustion on failure. */
+    bool bumpInventoryRevisionLocked(const std::string& connection);
     /** @brief Advances the current live connection's inventory revision, if connected. */
     void invalidateLiveInventory();
     /** @brief Publishes the current Applet/MCF state, or clears it while disconnected. */
@@ -340,8 +349,9 @@ private:
     /** @brief Per-connection coherent inventory revisions, protected by _observationMutex. */
     std::map<std::string, std::uint64_t> _connectionInventoryRevisions;
     std::uint64_t _inventoryRevisionCounter = 0;
-    /** @brief Connection/scope keys whose descriptor baseline has been observed. */
-    std::set<std::string> _observedScopes;
+    bool _inventoryRevisionExhausted = false;
+    /** @brief Observed descriptor key order per connection/scope baseline. */
+    std::map<std::string, std::vector<std::string>> _scopeOrderBaselines;
     /** @brief Feature XML and its parsed tree per connection, transport and DMA channel. */
     std::map<std::string, CameraDeclarationCacheEntry> _cameraDeclarations;
     std::atomic<std::uint64_t> _revision{0};

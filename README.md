@@ -73,9 +73,12 @@ The optional Playground device plugin is a separate MODULE. Enable `FRAMEGRABBER
   preserves owner order, access, errors, limits and units, and returns at most
   128 copied descriptors per page with a continuation bound to the exact
   filter, nonzero connection inventory revision and next offset. The inventory
-  revision advances when an observed descriptor changes or disappears, when the
+  revision advances when an observed descriptor changes or disappears, when a
+  scope's owner order changes (even for unchanged descriptors), when the
   applet/camera tree or configuration is replaced, and on reconnect; stale
-  continuations are refused instead of splicing snapshots. Queries do not
+  continuations are refused instead of splicing snapshots. Revision allocation
+  is centralized and never wraps or reuses a value: exhaustion fails closed as
+  `BackendFailure` across repeated requests and reconnects. Queries do not
   change selectors, acquisition or device state, do not call the full-inventory
   operation, and expose no batch, event or structured-value capability.
 

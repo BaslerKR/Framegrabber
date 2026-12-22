@@ -569,7 +569,8 @@ DeviceParameterDescriptor FramegrabberSourceController::observeParameter(
 
     const std::string key = connection + "/" + result.target.scope + "/" + result.target.name;
     std::lock_guard<std::mutex> lock(_observationMutex);
-    const bool scopeKnown = _observedScopes.count(connection + "/" + result.target.scope) != 0;
+    const std::string scopeKey = connection + "/" + result.target.scope;
+    const bool scopeKnown = _scopeOrderBaselines.count(scopeKey) != 0;
     const auto previous = _observations.find(key);
     const bool changed = previous == _observations.end()
         || !sameObservation(previous->second, result);
@@ -577,14 +578,14 @@ DeviceParameterDescriptor FramegrabberSourceController::observeParameter(
     {
         result.revision = ++_revision;
         if (previous != _observations.end() || scopeKnown)
-            _connectionInventoryRevisions[connection] = ++_inventoryRevisionCounter;
+            (void)bumpInventoryRevisionLocked(connection);
     }
     else
     {
         result.revision = previous->second.revision;
     }
-    auto& inventoryRevision = _connectionInventoryRevisions[connection];
-    if (inventoryRevision == 0) inventoryRevision = ++_inventoryRevisionCounter;
+    std::uint64_t inventoryRevision = 0;
+    (void)ensureInventoryRevisionLocked(connection, &inventoryRevision);
     _observations[key] = result;
     return result;
 }
@@ -715,7 +716,8 @@ DeviceParameterDescriptor FramegrabberSourceController::observeCameraParameter(
 
     const std::string key = connection + "/" + result.target.scope + "/" + result.target.name;
     std::lock_guard<std::mutex> lock(_observationMutex);
-    const bool scopeKnown = _observedScopes.count(connection + "/" + result.target.scope) != 0;
+    const std::string scopeKey = connection + "/" + result.target.scope;
+    const bool scopeKnown = _scopeOrderBaselines.count(scopeKey) != 0;
     const auto previous = _observations.find(key);
     const bool changed = previous == _observations.end()
         || !sameObservation(previous->second, result);
@@ -723,14 +725,14 @@ DeviceParameterDescriptor FramegrabberSourceController::observeCameraParameter(
     {
         result.revision = ++_revision;
         if (previous != _observations.end() || scopeKnown)
-            _connectionInventoryRevisions[connection] = ++_inventoryRevisionCounter;
+            (void)bumpInventoryRevisionLocked(connection);
     }
     else
     {
         result.revision = previous->second.revision;
     }
-    auto& inventoryRevision = _connectionInventoryRevisions[connection];
-    if (inventoryRevision == 0) inventoryRevision = ++_inventoryRevisionCounter;
+    std::uint64_t inventoryRevision = 0;
+    (void)ensureInventoryRevisionLocked(connection, &inventoryRevision);
     _observations[key] = result;
     return result;
 }
@@ -757,6 +759,7 @@ FramegrabberSourceController::Observation FramegrabberSourceController::observeA
         const auto model = _backend.appletFeatureModel ? _backend.appletFeatureModel(dmaIndex)
                                                        : std::vector<Framegrabber::AppletFeatureNode>{};
         std::vector<std::string> path;
+        std::vector<std::string> scopeKeys;
         std::function<void(const std::vector<Framegrabber::AppletFeatureNode>&)> flatten =
             [&](const std::vector<Framegrabber::AppletFeatureNode>& nodes) {
                 for (const auto& node : nodes)
@@ -775,11 +778,14 @@ FramegrabberSourceController::Observation FramegrabberSourceController::observeA
                         continue;
                     }
                     if (!parameterKind(node.kind)) continue;
-                    visit(observeParameter(node, dmaIndex, connection, path));
+                    auto descriptor = observeParameter(node, dmaIndex, connection, path);
+                    scopeKeys.push_back(descriptor.target.connectionId + "/"
+                        + descriptor.target.scope + "/" + descriptor.target.name);
+                    visit(std::move(descriptor));
                 }
             };
         flatten(model);
-        markScopeObserved(connection, appletScope(dmaIndex));
+        markScopeOrder(connection, appletScope(dmaIndex), std::move(scopeKeys));
     }
 
     if (result.error.empty() && _backend.cameraCapabilities && _backend.cachedCameras
@@ -793,15 +799,21 @@ FramegrabberSourceController::Observation FramegrabberSourceController::observeA
                 if (!camera.connected) continue;
                 const auto declarations = cameraDeclarations(capability.transport,
                     camera.dmaIndex, connection);
-                if (!declarations) continue;
-                for (const auto& declaration : *declarations)
+                std::vector<std::string> scopeKeys;
+                if (declarations)
                 {
-                    visit(observeCameraParameter(declaration, capability.transport,
-                        camera.dmaIndex, connection));
-                    if (!result.error.empty()) break;
+                    for (const auto& declaration : *declarations)
+                    {
+                        auto descriptor = observeCameraParameter(declaration, capability.transport,
+                            camera.dmaIndex, connection);
+                        scopeKeys.push_back(descriptor.target.connectionId + "/"
+                            + descriptor.target.scope + "/" + descriptor.target.name);
+                        visit(std::move(descriptor));
+                        if (!result.error.empty()) break;
+                    }
                 }
-                markScopeObserved(connection,
-                    cameraScope(capability.transport, camera.dmaIndex));
+                markScopeOrder(connection,
+                    cameraScope(capability.transport, camera.dmaIndex), std::move(scopeKeys));
                 if (!result.error.empty()) break;
             }
             if (!result.error.empty()) break;
@@ -825,7 +837,7 @@ FramegrabberSourceController::Observation FramegrabberSourceController::observeA
             }
         }
         if (purged)
-            _connectionInventoryRevisions[connection] = ++_inventoryRevisionCounter;
+            (void)bumpInventoryRevisionLocked(connection);
     }
     return result;
 }
@@ -845,7 +857,7 @@ FramegrabberSourceController::cameraDeclarations(const Transport transport,
             // A refresh or camera reconnect may temporarily report no XML; do not serve a
             // previous camera's feature list under the same connection and DMA.
             if (_cameraDeclarations.erase(key) != 0)
-                _connectionInventoryRevisions[connection] = ++_inventoryRevisionCounter;
+                (void)bumpInventoryRevisionLocked(connection);
             return {};
         }
         const auto cached = _cameraDeclarations.find(key);
@@ -858,23 +870,82 @@ FramegrabberSourceController::cameraDeclarations(const Transport transport,
     const bool replaced = existing != _cameraDeclarations.end() && existing->second.xml != xml;
     _cameraDeclarations.insert_or_assign(key, CameraDeclarationCacheEntry{std::move(xml), parsed});
     if (replaced)
-        _connectionInventoryRevisions[connection] = ++_inventoryRevisionCounter;
+        (void)bumpInventoryRevisionLocked(connection);
     return parsed;
+}
+
+bool FramegrabberSourceController::inventoryRevisionAvailableLocked()
+{
+    if (_inventoryRevisionExhausted) return false;
+    if (_inventoryRevisionCounter == (std::numeric_limits<std::uint64_t>::max)())
+    {
+        _inventoryRevisionExhausted = true;
+        return false;
+    }
+    return true;
+}
+
+bool FramegrabberSourceController::nextInventoryRevisionLocked(std::uint64_t* revision)
+{
+    if (!revision || !inventoryRevisionAvailableLocked()) return false;
+    *revision = ++_inventoryRevisionCounter;
+    return true;
+}
+
+bool FramegrabberSourceController::ensureInventoryRevisionLocked(
+    const std::string& connection, std::uint64_t* revision)
+{
+    if (!revision) return false;
+    *revision = 0;
+    if (_inventoryRevisionExhausted) return false;
+    const auto found = _connectionInventoryRevisions.find(connection);
+    if (found != _connectionInventoryRevisions.end() && found->second != 0)
+    {
+        *revision = found->second;
+        return true;
+    }
+    std::uint64_t next = 0;
+    if (!nextInventoryRevisionLocked(&next)) return false;
+    _connectionInventoryRevisions[connection] = next;
+    *revision = next;
+    return true;
+}
+
+bool FramegrabberSourceController::bumpInventoryRevisionLocked(const std::string& connection)
+{
+    if (connection.empty()) return true;
+    if (!inventoryRevisionAvailableLocked()) return false;
+    std::uint64_t next = 0;
+    if (!nextInventoryRevisionLocked(&next)) return false;
+    _connectionInventoryRevisions[connection] = next;
+    return true;
 }
 
 void FramegrabberSourceController::bumpInventoryRevision(const std::string& connection)
 {
     if (connection.empty()) return;
     std::lock_guard<std::mutex> lock(_observationMutex);
-    _connectionInventoryRevisions[connection] = ++_inventoryRevisionCounter;
+    (void)bumpInventoryRevisionLocked(connection);
 }
 
-void FramegrabberSourceController::markScopeObserved(const std::string& connection,
-                                                      const std::string& scope)
+void FramegrabberSourceController::markScopeOrder(const std::string& connection,
+                                                  const std::string& scope,
+                                                  std::vector<std::string> keys)
 {
     if (connection.empty() || scope.empty()) return;
+    const std::string scopeKey = connection + "/" + scope;
     std::lock_guard<std::mutex> lock(_observationMutex);
-    _observedScopes.insert(connection + "/" + scope);
+    const auto found = _scopeOrderBaselines.find(scopeKey);
+    if (found == _scopeOrderBaselines.end())
+    {
+        _scopeOrderBaselines.emplace(scopeKey, std::move(keys));
+        return;
+    }
+    if (found->second != keys)
+    {
+        found->second = std::move(keys);
+        (void)bumpInventoryRevisionLocked(connection);
+    }
 }
 
 void FramegrabberSourceController::invalidateLiveInventory()
@@ -1042,6 +1113,12 @@ DeviceParameterResult FramegrabberSourceController::requestParameterPage(
         return failure(Error::Disconnected, "No applet is loaded.");
     if (filter.connectionId != connectionId().toStdString())
         return failure(Error::Conflict, "Connection generation is not active.");
+    {
+        std::lock_guard<std::mutex> lock(_observationMutex);
+        if (_inventoryRevisionExhausted)
+            return failure(Error::BackendFailure,
+                "The parameter inventory revision space is exhausted.");
+    }
     if (workerBusy() || (_backend.tryBeginControl && !_backend.tryBeginControl()))
         return failure(Error::Busy, "Another frame grabber control operation is active.");
 
@@ -1089,6 +1166,7 @@ DeviceParameterResult FramegrabberSourceController::requestParameterPage(
                         ? _backend.appletFeatureModel(dmaIndex)
                         : std::vector<Framegrabber::AppletFeatureNode>{};
                     std::vector<std::string> path;
+                    std::vector<std::string> scopeKeys;
                     std::function<void(const std::vector<Framegrabber::AppletFeatureNode>&)> flatten =
                         [&](const std::vector<Framegrabber::AppletFeatureNode>& nodes) {
                             for (const auto& node : nodes)
@@ -1110,27 +1188,31 @@ DeviceParameterResult FramegrabberSourceController::requestParameterPage(
                                 if (!parameterKind(node.kind)) continue;
                                 const std::string name = accessName(node);
                                 (void)observeParameter(node, dmaIndex, filter.connectionId, path);
+                                scopeKeys.push_back(filter.connectionId + "/" + scope + "/" + name);
                                 registerKey(scope, name);
                             }
                         };
                     flatten(model);
-                    markScopeObserved(filter.connectionId, scope);
+                    markScopeOrder(filter.connectionId, scope, std::move(scopeKeys));
                 };
                 const auto observeCameraScope = [&](const Transport transport,
                                                     const unsigned int dmaIndex) {
                     const std::string scope = cameraScope(transport, dmaIndex);
                     const auto declarations =
                         cameraDeclarations(transport, dmaIndex, filter.connectionId);
+                    std::vector<std::string> scopeKeys;
                     if (declarations)
                     {
                         for (const auto& declaration : *declarations)
                         {
                             (void)observeCameraParameter(declaration, transport, dmaIndex,
                                 filter.connectionId);
+                            scopeKeys.push_back(filter.connectionId + "/" + scope + "/"
+                                + declaration.name);
                             registerKey(scope, declaration.name);
                         }
                     }
-                    markScopeObserved(filter.connectionId, scope);
+                    markScopeOrder(filter.connectionId, scope, std::move(scopeKeys));
                 };
 
                 const int dmaCount = std::max(0, _backend.dmaCount ? _backend.dmaCount() : 0);
@@ -1162,14 +1244,14 @@ DeviceParameterResult FramegrabberSourceController::requestParameterPage(
                     if (*appletDma < static_cast<unsigned int>(dmaCount))
                         observeAppletScope(*appletDma);
                     else
-                        markScopeObserved(filter.connectionId, filter.scope);
+                        markScopeOrder(filter.connectionId, filter.scope, {});
                 }
                 else if (const auto camera = parseCameraScope(filter.scope))
                 {
+                    bool observed = false;
                     if (_backend.cameraCapabilities && _backend.cachedCameras
                         && _backend.cameraFeatureXml)
                     {
-                        bool observed = false;
                         for (const auto& capability : _backend.cameraCapabilities())
                         {
                             if (!capability.canReadFeatures
@@ -1186,7 +1268,8 @@ DeviceParameterResult FramegrabberSourceController::requestParameterPage(
                             if (observed) break;
                         }
                     }
-                    markScopeObserved(filter.connectionId, filter.scope);
+                    if (!observed)
+                        markScopeOrder(filter.connectionId, filter.scope, {});
                 }
 
                 if (connectionId().toStdString() != filter.connectionId)
@@ -1214,14 +1297,20 @@ DeviceParameterResult FramegrabberSourceController::requestParameterPage(
                         }
                     }
                     if (purged)
-                        _connectionInventoryRevisions[filter.connectionId] =
-                            ++_inventoryRevisionCounter;
-                    auto& storedRevision = _connectionInventoryRevisions[filter.connectionId];
-                    if (storedRevision == 0) storedRevision = ++_inventoryRevisionCounter;
-                    const std::uint64_t revision = storedRevision;
+                        (void)bumpInventoryRevisionLocked(filter.connectionId);
+                    std::uint64_t revision = 0;
+                    bool accepted = false;
+                    if (!ensureInventoryRevisionLocked(filter.connectionId, &revision))
+                    {
+                        page = failedPage(Error::BackendFailure,
+                            "The parameter inventory revision space is exhausted.");
+                    }
+                    else
+                    {
+                        accepted = true;
+                    }
                     std::uint64_t offset = 0;
-                    bool accepted = true;
-                    if (continuation)
+                    if (accepted && continuation)
                     {
                         if (continuation->revision != revision)
                         {
