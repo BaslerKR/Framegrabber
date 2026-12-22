@@ -75,12 +75,16 @@ The optional Playground device plugin is a separate MODULE. Enable `FRAMEGRABBER
   filter, nonzero connection inventory revision and next offset. The inventory
   revision advances when an observed descriptor changes or disappears, when a
   scope's owner order changes (even for unchanged descriptors), when the
+  deterministic cross-scope order or live scope set changes, when the
   applet/camera tree or configuration is replaced, and on reconnect; stale
-  continuations are refused instead of splicing snapshots. Revision allocation
-  is centralized and never wraps or reuses a value: exhaustion fails closed as
-  `BackendFailure` across repeated requests and reconnects. Queries do not
-  change selectors, acquisition or device state, do not call the full-inventory
-  operation, and expose no batch, event or structured-value capability.
+  continuations are refused instead of splicing snapshots. Scope-order
+  baselines are bounded to live scopes and obsolete baselines are retired
+  without retaining arbitrary missing scopes. Revision allocation is centralized
+  and never wraps or reuses a value: query exhaustion fails closed as
+  `BackendFailure` across repeated requests and after reconnect while ordinary
+  connection admission is unchanged. Queries do not change selectors, acquisition
+  or device state, do not call the full-inventory operation, and expose no batch,
+  event or structured-value capability.
 
 ### Capture metadata
 

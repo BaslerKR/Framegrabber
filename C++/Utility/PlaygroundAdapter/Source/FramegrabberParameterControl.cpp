@@ -753,6 +753,8 @@ FramegrabberSourceController::Observation FramegrabberSourceController::observeA
     };
 
     const int dmaCount = _backend.dmaCount ? _backend.dmaCount() : 0;
+    const std::vector<std::string> liveScopesList = liveScopeOrder();
+    const std::set<std::string> liveScopes(liveScopesList.begin(), liveScopesList.end());
     for (int dma = 0; dma < dmaCount && result.error.empty(); ++dma)
     {
         const auto dmaIndex = static_cast<unsigned int>(dma);
@@ -819,6 +821,8 @@ FramegrabberSourceController::Observation FramegrabberSourceController::observeA
             if (!result.error.empty()) break;
         }
     }
+    pruneScopeBaselines(connection, liveScopes);
+    markWildcardScopeOrder(connection, liveScopesList);
 
     if (purge)
     {
@@ -946,6 +950,97 @@ void FramegrabberSourceController::markScopeOrder(const std::string& connection,
         found->second = std::move(keys);
         (void)bumpInventoryRevisionLocked(connection);
     }
+}
+
+void FramegrabberSourceController::markWildcardScopeOrder(
+    const std::string& connection, std::vector<std::string> scopes)
+{
+    if (connection.empty()) return;
+    std::lock_guard<std::mutex> lock(_observationMutex);
+    for (auto it = _wildcardScopeOrder.begin(); it != _wildcardScopeOrder.end();)
+    {
+        if (it->first != connection) it = _wildcardScopeOrder.erase(it);
+        else ++it;
+    }
+    const auto found = _wildcardScopeOrder.find(connection);
+    if (found == _wildcardScopeOrder.end())
+    {
+        _wildcardScopeOrder.emplace(connection, std::move(scopes));
+        return;
+    }
+    if (found->second != scopes)
+    {
+        found->second = std::move(scopes);
+        (void)bumpInventoryRevisionLocked(connection);
+    }
+}
+
+void FramegrabberSourceController::pruneScopeBaselines(
+    const std::string& connection, const std::set<std::string>& liveScopes)
+{
+    if (connection.empty()) return;
+    const std::string prefix = connection + "/";
+    std::lock_guard<std::mutex> lock(_observationMutex);
+    bool retired = false;
+    for (auto it = _scopeOrderBaselines.begin(); it != _scopeOrderBaselines.end();)
+    {
+        const bool sameConnection = it->first.compare(0, prefix.size(), prefix) == 0;
+        if (!sameConnection)
+        {
+            it = _scopeOrderBaselines.erase(it);
+            continue;
+        }
+        const std::string scope = it->first.substr(prefix.size());
+        if (!liveScopes.count(scope))
+        {
+            it = _scopeOrderBaselines.erase(it);
+            retired = true;
+            continue;
+        }
+        ++it;
+    }
+    for (auto it = _wildcardScopeOrder.begin(); it != _wildcardScopeOrder.end();)
+    {
+        if (it->first != connection) it = _wildcardScopeOrder.erase(it);
+        else ++it;
+    }
+    if (retired)
+        (void)bumpInventoryRevisionLocked(connection);
+}
+
+std::vector<std::string> FramegrabberSourceController::liveScopeOrder() const
+{
+    std::set<std::string> scopes;
+    const int dmaCount = std::max(0, _backend.dmaCount ? _backend.dmaCount() : 0);
+    for (int dma = 0; dma < dmaCount; ++dma)
+        scopes.insert(appletScope(static_cast<unsigned int>(dma)));
+    if (_backend.cameraCapabilities && _backend.cachedCameras)
+    {
+        for (const auto& capability : _backend.cameraCapabilities())
+        {
+            if (!capability.canReadFeatures || capability.transport == Transport::None)
+                continue;
+            for (const auto& camera : _backend.cachedCameras(capability.transport))
+            {
+                if (camera.connected)
+                    scopes.insert(cameraScope(capability.transport, camera.dmaIndex));
+            }
+        }
+    }
+    const auto rank = [](const std::string& scope)
+        -> std::tuple<int, std::string, unsigned int> {
+        if (const auto applet = parseAppletScope(scope))
+            return {0, std::string(), *applet};
+        if (const auto camera = parseCameraScope(scope))
+            return {1, transportLabel(camera->transport), camera->dmaIndex};
+        return {2, scope, 0U};
+    };
+    std::vector<std::string> result(scopes.begin(), scopes.end());
+    std::sort(result.begin(), result.end(), [&](const std::string& left,
+                                                const std::string& right) {
+        return rank(left) < rank(right);
+    });
+    return result;
 }
 
 void FramegrabberSourceController::invalidateLiveInventory()
@@ -1215,62 +1310,28 @@ DeviceParameterResult FramegrabberSourceController::requestParameterPage(
                     markScopeOrder(filter.connectionId, scope, std::move(scopeKeys));
                 };
 
-                const int dmaCount = std::max(0, _backend.dmaCount ? _backend.dmaCount() : 0);
+                const std::vector<std::string> liveScopesList = liveScopeOrder();
+                const std::set<std::string> liveScopes(liveScopesList.begin(),
+                    liveScopesList.end());
                 if (filter.scope.empty())
                 {
-                    for (int dma = 0; dma < dmaCount; ++dma)
-                        observeAppletScope(static_cast<unsigned int>(dma));
-                    if (_backend.cameraCapabilities && _backend.cachedCameras
-                        && _backend.cameraFeatureXml)
+                    for (const auto& scope : liveScopesList)
                     {
-                        std::set<std::string> visitedScopes;
-                        for (const auto& capability : _backend.cameraCapabilities())
-                        {
-                            if (!capability.canReadFeatures || capability.transport == Transport::None)
-                                continue;
-                            for (const auto& camera : _backend.cachedCameras(capability.transport))
-                            {
-                                if (!camera.connected) continue;
-                                const std::string scope =
-                                    cameraScope(capability.transport, camera.dmaIndex);
-                                if (!visitedScopes.insert(scope).second) continue;
-                                observeCameraScope(capability.transport, camera.dmaIndex);
-                            }
-                        }
+                        if (const auto appletDma = parseAppletScope(scope))
+                            observeAppletScope(*appletDma);
+                        else if (const auto camera = parseCameraScope(scope))
+                            observeCameraScope(camera->transport, camera->dmaIndex);
                     }
+                    markWildcardScopeOrder(filter.connectionId, liveScopesList);
                 }
-                else if (const auto appletDma = parseAppletScope(filter.scope))
+                else if (liveScopes.count(filter.scope))
                 {
-                    if (*appletDma < static_cast<unsigned int>(dmaCount))
+                    if (const auto appletDma = parseAppletScope(filter.scope))
                         observeAppletScope(*appletDma);
-                    else
-                        markScopeOrder(filter.connectionId, filter.scope, {});
+                    else if (const auto camera = parseCameraScope(filter.scope))
+                        observeCameraScope(camera->transport, camera->dmaIndex);
                 }
-                else if (const auto camera = parseCameraScope(filter.scope))
-                {
-                    bool observed = false;
-                    if (_backend.cameraCapabilities && _backend.cachedCameras
-                        && _backend.cameraFeatureXml)
-                    {
-                        for (const auto& capability : _backend.cameraCapabilities())
-                        {
-                            if (!capability.canReadFeatures
-                                || capability.transport != camera->transport)
-                                continue;
-                            for (const auto& cameraInfo : _backend.cachedCameras(capability.transport))
-                            {
-                                if (!cameraInfo.connected || cameraInfo.dmaIndex != camera->dmaIndex)
-                                    continue;
-                                observeCameraScope(capability.transport, cameraInfo.dmaIndex);
-                                observed = true;
-                                break;
-                            }
-                            if (observed) break;
-                        }
-                    }
-                    if (!observed)
-                        markScopeOrder(filter.connectionId, filter.scope, {});
-                }
+                pruneScopeBaselines(filter.connectionId, liveScopes);
 
                 if (connectionId().toStdString() != filter.connectionId)
                 {

@@ -24,6 +24,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -253,9 +254,17 @@ private:
                                          const std::string& subscriptionId) const;
     /** @brief Advances one connection's coherent parameter inventory revision. */
     void bumpInventoryRevision(const std::string& connection);
-    /** @brief Records one observed scope's ordered descriptor keys and invalidates on reorder. */
+    /** @brief Records one live scope's ordered descriptor keys and invalidates on reorder. */
     void markScopeOrder(const std::string& connection, const std::string& scope,
                         std::vector<std::string> keys);
+    /** @brief Records the sorted live scope order and invalidates wildcard pages on change. */
+    void markWildcardScopeOrder(const std::string& connection,
+                                std::vector<std::string> scopes);
+    /** @brief Retires cached per-scope baselines that no longer name live scopes. */
+    void pruneScopeBaselines(const std::string& connection,
+                             const std::set<std::string>& liveScopes);
+    /** @brief Returns the deterministic sorted live scope names for this connection. */
+    [[nodiscard]] std::vector<std::string> liveScopeOrder() const;
     /** @brief Whether another nonzero inventory revision can be allocated; sticky on exhaustion. */
     bool inventoryRevisionAvailableLocked();
     /** @brief Allocates the next unique nonzero inventory revision; caller holds _observationMutex. */
@@ -352,6 +361,8 @@ private:
     bool _inventoryRevisionExhausted = false;
     /** @brief Observed descriptor key order per connection/scope baseline. */
     std::map<std::string, std::vector<std::string>> _scopeOrderBaselines;
+    /** @brief Sorted live scope order last observed for each connection's wildcard query. */
+    std::map<std::string, std::vector<std::string>> _wildcardScopeOrder;
     /** @brief Feature XML and its parsed tree per connection, transport and DMA channel. */
     std::map<std::string, CameraDeclarationCacheEntry> _cameraDeclarations;
     std::atomic<std::uint64_t> _revision{0};

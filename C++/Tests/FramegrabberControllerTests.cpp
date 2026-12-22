@@ -45,6 +45,8 @@ private slots:
     void nonCatalogAppletMetadataGatesCameraControl();
     void boardlessLoadsUseTheSessionBoard();
     void scopedParameterQueryCoversFiltersPaginationAndInvalidation();
+    void parameterQueryBoundsAndRetiresScopeBaselines();
+    void parameterQueryWildcardScopeOrder();
     void parameterQueryRejectsReorderedInventory();
     void parameterQueryRevisionExhaustionFailsClosed();
     void parameterQueryCallbackDrainsBeforeTeardown();
@@ -1815,6 +1817,158 @@ void FramegrabberControllerTests::scopedParameterQueryCoversFiltersPaginationAnd
     }
 }
 
+void FramegrabberControllerTests::parameterQueryBoundsAndRetiresScopeBaselines()
+{
+    FramegrabberTestBackend fake;
+    FramegrabberSourceController controller(nullptr);
+    FramegrabberControllerTestAccess::install(controller, fake);
+    const auto connected = connectBoard(controller);
+    QVERIFY2(connected.error.isEmpty(), qPrintable(connected.error));
+    const std::string connection = connected.result.state->connectionId;
+    {
+        std::lock_guard<std::mutex> lock(fake.state.mutex);
+        Framegrabber::AppletFeatureNode paging;
+        paging.name = "Paging";
+        paging.displayName = "Paging";
+        paging.kind = Framegrabber::AppletFeatureKind::Category;
+        for (int index = 0; index < 130; ++index)
+        {
+            Framegrabber::AppletFeatureNode node;
+            node.name = "P" + std::to_string(index);
+            node.accessName = node.name;
+            node.displayName = node.name;
+            node.parameterId = 3;
+            node.kind = Framegrabber::AppletFeatureKind::Command;
+            node.readable = false;
+            node.writable = true;
+            paging.children.push_back(std::move(node));
+        }
+        fake.state.appletModel.push_back(std::move(paging));
+    }
+
+    // Live scope baselines are bounded to live scopes.
+    QCOMPARE(runQuery(controller, {connection, "Applet:0", ""}).page.result.error,
+        DeviceParameterError::None);
+    QCOMPARE(runQuery(controller, {connection, "Applet:1", ""}).page.result.error,
+        DeviceParameterError::None);
+    const auto baselineCount = FramegrabberControllerTestAccess::scopeBaselineCount(controller);
+    QCOMPARE(baselineCount, std::size_t{2});
+    for (int index = 100; index < 200; ++index)
+    {
+        for (const std::string scope : {"Applet:" + std::to_string(index),
+                                        "Camera:cxp:" + std::to_string(index)})
+        {
+            auto missing = runQuery(controller, {connection, scope, ""});
+            QCOMPARE(missing.admission.error, DeviceParameterError::None);
+            QCOMPARE(missing.callbacks, 1);
+            QCOMPARE(missing.page.result.error, DeviceParameterError::None);
+            QVERIFY(missing.page.parameters.empty());
+            QVERIFY(!missing.page.continuation);
+        }
+    }
+    QCOMPARE(FramegrabberControllerTestAccess::scopeBaselineCount(controller), baselineCount);
+
+    auto first = runQuery(controller, {connection, "Applet:0", ""});
+    QVERIFY(first.page.continuation.has_value());
+    {
+        std::lock_guard<std::mutex> lock(fake.state.mutex);
+        fake.state.dmaCount = 1;
+    }
+    // Retiring the obsolete Applet:1 baseline invalidates the old Applet:0 continuation.
+    auto obsolete = runQuery(controller, {connection, "Applet:1", ""});
+    QCOMPARE(obsolete.admission.error, DeviceParameterError::None);
+    QCOMPARE(obsolete.page.result.error, DeviceParameterError::None);
+    QVERIFY(obsolete.page.parameters.empty());
+    QVERIFY(!obsolete.page.continuation);
+    QCOMPARE(FramegrabberControllerTestAccess::scopeBaselineCount(controller),
+        std::size_t{1});
+    auto stale = runQuery(controller, {connection, "Applet:0", ""}, first.page.continuation);
+    QCOMPARE(stale.admission.error, DeviceParameterError::None);
+    QCOMPARE(stale.callbacks, 1);
+    QCOMPARE(stale.page.result.error, DeviceParameterError::Conflict);
+    QVERIFY(stale.page.parameters.empty());
+    QVERIFY(!stale.page.continuation);
+    QCOMPARE(FramegrabberControllerTestAccess::scopeBaselineCount(controller),
+        std::size_t{1});
+}
+
+void FramegrabberControllerTests::parameterQueryWildcardScopeOrder()
+{
+    FramegrabberTestBackend fake;
+    FramegrabberSourceController controller(nullptr);
+    FramegrabberControllerTestAccess::install(controller, fake);
+    const auto connected = connectBoard(controller);
+    QVERIFY2(connected.error.isEmpty(), qPrintable(connected.error));
+    const std::string connection = connected.result.state->connectionId;
+    {
+        std::lock_guard<std::mutex> lock(fake.state.mutex);
+        fake.state.cameraDmas = {0, 1};
+        Framegrabber::AppletFeatureNode paging;
+        paging.name = "Paging";
+        paging.displayName = "Paging";
+        paging.kind = Framegrabber::AppletFeatureKind::Category;
+        for (int index = 0; index < 65; ++index)
+        {
+            Framegrabber::AppletFeatureNode node;
+            node.name = "P" + std::to_string(index);
+            node.accessName = node.name;
+            node.displayName = node.name;
+            node.parameterId = 3;
+            node.kind = Framegrabber::AppletFeatureKind::Command;
+            node.readable = false;
+            node.writable = true;
+            paging.children.push_back(std::move(node));
+        }
+        fake.state.appletModel.push_back(std::move(paging));
+    }
+
+    const DeviceParameterQueryFilter wildcard{connection, "", ""};
+    auto first = runQuery(controller, wildcard);
+    QCOMPARE(first.page.result.error, DeviceParameterError::None);
+    QVERIFY(first.page.continuation.has_value());
+
+    // Reordering cached camera scope enumeration leaves sorted cross-scope order stable.
+    {
+        std::lock_guard<std::mutex> lock(fake.state.mutex);
+        fake.state.cameraDmas = {1, 0};
+    }
+    auto second = runQuery(controller, wildcard, first.page.continuation);
+    QCOMPARE(second.admission.error, DeviceParameterError::None);
+    QCOMPARE(second.page.result.error, DeviceParameterError::None);
+    QCOMPARE(second.page.revision, first.page.revision);
+    QCOMPARE(second.page.offset, std::uint64_t{128});
+    QCOMPARE(second.page.parameters.size(), std::size_t{22});
+    QVERIFY(!second.page.continuation);
+    const auto& tail = second.page.parameters;
+    for (std::size_t index = tail.size() - 10; index < tail.size() - 5; ++index)
+        QCOMPARE(tail[index].target.scope, std::string("Camera:cxp:0"));
+    for (std::size_t index = tail.size() - 5; index < tail.size(); ++index)
+        QCOMPARE(tail[index].target.scope, std::string("Camera:cxp:1"));
+
+    // Adding another scope invalidates the existing wildcard continuation.
+    {
+        std::lock_guard<std::mutex> lock(fake.state.mutex);
+        fake.state.cameraDmas = {0, 1, 2};
+    }
+    auto added = runQuery(controller, wildcard, first.page.continuation);
+    QCOMPARE(added.admission.error, DeviceParameterError::None);
+    QCOMPARE(added.callbacks, 1);
+    QCOMPARE(added.page.result.error, DeviceParameterError::Conflict);
+    QVERIFY(added.page.parameters.empty());
+    QVERIFY(!added.page.continuation);
+    auto fresh = runQuery(controller, wildcard);
+    QCOMPARE(fresh.page.result.error, DeviceParameterError::None);
+    QVERIFY(fresh.page.revision != first.page.revision);
+    QVERIFY(fresh.page.continuation.has_value());
+    auto freshSecond = runQuery(controller, wildcard, fresh.page.continuation);
+    QCOMPARE(freshSecond.page.result.error, DeviceParameterError::None);
+    QCOMPARE(freshSecond.page.parameters.size(), std::size_t{27});
+    for (std::size_t index = freshSecond.page.parameters.size() - 5;
+         index < freshSecond.page.parameters.size(); ++index)
+        QCOMPARE(freshSecond.page.parameters[index].target.scope,
+            std::string("Camera:cxp:2"));
+}
+
 void FramegrabberControllerTests::parameterQueryRejectsReorderedInventory()
 {
     FramegrabberTestBackend fake;
@@ -1942,7 +2096,8 @@ void FramegrabberControllerTests::parameterQueryRevisionExhaustionFailsClosed()
         QVERIFY(revisionState.second);
     }
 
-    // Reconnect also refuses instead of reusing or wrapping the inventory revision.
+    // Reconnect succeeds under the unchanged connection admission policy; query
+    // exhaustion stays sticky for the new connection generation.
     Sink<DeviceConnectionResult> disconnected;
     QCOMPARE(controller.requestDisconnect(connection, disconnected.completion()).error,
         DeviceConnectionError::None);
@@ -1956,7 +2111,16 @@ void FramegrabberControllerTests::parameterQueryRevisionExhaustionFailsClosed()
     QVERIFY(!catalog.targets.empty());
     Sink<DeviceConnectionResult> reconnect;
     QCOMPARE(controller.requestConnect(catalog.targets.front().targetId,
-        reconnect.completion()).error, DeviceConnectionError::BackendFailure);
+        reconnect.completion()).error, DeviceConnectionError::None);
+    QVERIFY(reconnect.wait());
+    const auto reconnectResult = reconnect.take();
+    QCOMPARE(reconnectResult.error, DeviceConnectionError::None);
+    QVERIFY(reconnectResult.state.has_value());
+    QVERIFY(reconnectResult.state->connectionId != connection);
+    auto reconnectedQuery = runQuery(controller,
+        {reconnectResult.state->connectionId, "Applet:0", "Width"});
+    QCOMPARE(reconnectedQuery.admission.error, DeviceParameterError::BackendFailure);
+    QCOMPARE(reconnectedQuery.callbacks, 0);
     revisionState = FramegrabberControllerTestAccess::inventoryRevisionState(controller);
     QCOMPARE(revisionState.first, maximum);
     QVERIFY(revisionState.second);

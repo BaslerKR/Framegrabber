@@ -2,6 +2,7 @@
 
 #include "FramegrabberSourceController.h"
 
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -43,6 +44,7 @@ struct FramegrabberTestState
     int appletCommands = 0;
     int appletCatalogReads = 0;
     int cameraCommands = 0;
+    std::vector<unsigned int> cameraDmas{0};
     std::string appletPath;
     std::string appletName;
     std::string loadedBoard;
@@ -441,9 +443,13 @@ struct FramegrabberTestBackend
         result.refreshCameras = [](Framegrabber::CameraTransport) { return true; };
         result.cachedCameras = [shared](Framegrabber::CameraTransport transport) {
             std::lock_guard<std::mutex> lock(shared->mutex);
-            if (transport != Framegrabber::CameraTransport::CoaXPress) return std::vector<Framegrabber::CameraInfo>{};
-            return std::vector<Framegrabber::CameraInfo>{
-                Framegrabber::CameraInfo{transport, 0, "Basler", "acA1300", "12345", true}};
+            if (transport != Framegrabber::CameraTransport::CoaXPress)
+                return std::vector<Framegrabber::CameraInfo>{};
+            std::vector<Framegrabber::CameraInfo> cameras;
+            for (const unsigned int dma : shared->cameraDmas)
+                cameras.push_back(Framegrabber::CameraInfo{
+                    transport, dma, "Basler", "acA1300", "12345", true});
+            return cameras;
         };
         result.runtimeDiagnostics = [shared](std::optional<unsigned>) {
             std::lock_guard<std::mutex> lock(shared->mutex);
@@ -554,8 +560,11 @@ struct FramegrabberTestBackend
                     Framegrabber::CameraTransport::CoaXPress, true, true, true}};
         };
         result.cameraFeatureXml = [shared](Framegrabber::CameraTransport transport, unsigned dma) {
-            if (transport != Framegrabber::CameraTransport::CoaXPress || dma != 0) return std::string{};
+            if (transport != Framegrabber::CameraTransport::CoaXPress) return std::string{};
             std::lock_guard<std::mutex> lock(shared->mutex);
+            if (std::find(shared->cameraDmas.begin(), shared->cameraDmas.end(), dma)
+                == shared->cameraDmas.end())
+                return std::string{};
             if (shared->cameraXmlEmpty) return std::string{};
             return shared->cameraXml(shared->extendedCameraXml);
         };
@@ -684,5 +693,12 @@ struct FramegrabberControllerTestAccess
     {
         std::lock_guard<std::mutex> lock(controller._observationMutex);
         return {controller._inventoryRevisionCounter, controller._inventoryRevisionExhausted};
+    }
+
+    /** @brief Counts retained per-scope descriptor-order baselines. */
+    static std::size_t scopeBaselineCount(const FramegrabberSourceController& controller)
+    {
+        std::lock_guard<std::mutex> lock(controller._observationMutex);
+        return controller._scopeOrderBaselines.size();
     }
 };

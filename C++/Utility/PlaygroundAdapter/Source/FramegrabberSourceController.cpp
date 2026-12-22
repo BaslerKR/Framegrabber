@@ -1878,12 +1878,6 @@ DeviceConnectionResult FramegrabberSourceController::requestConnect(std::string 
         return {DeviceConnectionError::Unavailable, "The frame grabber session has ended."};
     if (targetId.empty() || targetId.find('\0') != std::string::npos)
         return {DeviceConnectionError::InvalidArgument, "An exact board targetId is required."};
-    {
-        std::lock_guard<std::mutex> lock(_observationMutex);
-        if (_inventoryRevisionExhausted)
-            return {DeviceConnectionError::BackendFailure,
-                "The parameter inventory revision space is exhausted."};
-    }
     if (_backend.isOpened && _backend.isOpened())
         return {DeviceConnectionError::Conflict, "Disconnect before connecting another board."};
     if ((_backend.isGrabbing && _backend.isGrabbing()) || workerBusy()
@@ -2093,6 +2087,7 @@ void FramegrabberSourceController::observeAndPublish(const bool snapshot)
         _cameraDeclarations.clear();
         _connectionInventoryRevisions.clear();
         _scopeOrderBaselines.clear();
+        _wildcardScopeOrder.clear();
         return;
     }
     const std::string current = connectionId().toStdString();
@@ -2117,6 +2112,7 @@ void FramegrabberSourceController::observeAndPublish(const bool snapshot)
         _cameraDeclarations.clear();
         _connectionInventoryRevisions.clear();
         _scopeOrderBaselines.clear();
+        _wildcardScopeOrder.clear();
         snapshotRequired = true;
     }
     const Observation observed = observeAll(current, true);
