@@ -380,13 +380,9 @@ protected:
                                FramegrabberDetail::CaptureCopyGate& gate) { return captureFrame(descriptor, gate); });
 
         m_statusCallback = m_grabber->registerStatusCallback(
-            [this](const Framegrabber::Status status, const bool on) {
-                (void)on;
-                if (status == Framegrabber::GrabbingStatus)
-                {
-                    parametersChanged();
-                }
-                else if (status == Framegrabber::ConnectionStatus || status == Framegrabber::ConfigurationStatus)
+            [this](const Framegrabber::Status status, bool) {
+                if (status == Framegrabber::GrabbingStatus || status == Framegrabber::ConnectionStatus
+                    || status == Framegrabber::ConfigurationStatus)
                 {
                     parametersChanged();
                 }
@@ -454,6 +450,7 @@ protected:
         if (m_grabber == nullptr || !m_grabber->isOpened())
             throw playground::DeviceError("No applet is loaded.", playground::DeviceErrorKind::Unavailable);
         m_stopping.store(false, std::memory_order_release);
+        m_captureMode.store(mode, std::memory_order_release);
         m_grabber->grab(mode == playground::CaptureMode::Single ? 1U : 0U);
         if (m_grabber->isGrabbing()) return;
         // Acquisition already ended on the starting thread (for example a DMA
@@ -512,6 +509,8 @@ private:
                                        FramegrabberDetail::CaptureCopyGate& gate)
     {
         if (m_stopping.load(std::memory_order_acquire)) return Outcome::AbortedStop;
+        // In Single the core skips a dropped frame and waits for the next; only Live reports it.
+        const bool live = m_captureMode.load(std::memory_order_acquire) == playground::CaptureMode::Live;
         const std::string where = "DMA(" + std::to_string(descriptor.dmaIndex) + ") ";
         try
         {
@@ -521,7 +520,7 @@ private:
             using BuildOutcome = FramegrabberGraphicsFrameAdapter::FrameBuildOutcome;
             if (outcome == BuildOutcome::Unusable)
             {
-                frameFailed(where + failure, descriptor.dmaIndex);
+                if (live) frameFailed(where + failure, descriptor.dmaIndex);
                 return Outcome::DroppedInvalidOrFailed;
             }
             if (outcome == BuildOutcome::StorageRefused)
@@ -533,8 +532,11 @@ private:
             if (outcome == BuildOutcome::CopyDropped)
             {
                 if (m_stopping.load(std::memory_order_acquire)) return Outcome::AbortedStop;
-                frameFailed("The frame was dropped because its buffer was overwritten during the copy.",
-                            descriptor.dmaIndex);
+                if (live)
+                {
+                    frameFailed("The frame was dropped because its buffer was overwritten during the copy.",
+                                descriptor.dmaIndex);
+                }
                 return Outcome::DroppedInvalidOrFailed;
             }
             auto published = builder.publish();
@@ -558,12 +560,12 @@ private:
         }
         catch (const std::exception& error)
         {
-            frameFailed(where + "frame failed: " + error.what(), descriptor.dmaIndex);
+            if (live) frameFailed(where + "frame failed: " + error.what(), descriptor.dmaIndex);
             return Outcome::DroppedInvalidOrFailed;
         }
         catch (...)
         {
-            frameFailed(where + "frame failed with an unknown exception.", descriptor.dmaIndex);
+            if (live) frameFailed(where + "frame failed with an unknown exception.", descriptor.dmaIndex);
             return Outcome::DroppedInvalidOrFailed;
         }
     }
@@ -1570,6 +1572,7 @@ private:
     Framegrabber::CallbackId m_nodeCallback = 0;
     Framegrabber::CallbackId m_captureEndedCallback = 0;
     std::atomic<bool> m_stopping{true};
+    std::atomic<playground::CaptureMode> m_captureMode{playground::CaptureMode::Live};
     ConfigurationTracking m_mcfTracking = ConfigurationTracking::Clean;
     int m_dmaCount = 0;
     std::vector<std::string> m_declaredScopes;
