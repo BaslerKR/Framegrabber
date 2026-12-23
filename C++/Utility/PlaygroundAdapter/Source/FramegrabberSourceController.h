@@ -42,6 +42,7 @@ struct FramegrabberCameraFeatureDeclaration {
     std::string unit;
     std::string accessMode;
     DeviceParameterVisibility visibility = DeviceParameterVisibility::Primary;
+    std::string implementedFeature;
     std::string lockedFeature;
     std::string availableFeature;
     std::vector<std::string> categoryPath;

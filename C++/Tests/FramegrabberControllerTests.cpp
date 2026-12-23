@@ -2547,6 +2547,11 @@ void FramegrabberControllerTests::parameterTreeCoversAppletAndCameraScopes()
     QCOMPARE(unavailableResult.error, DeviceParameterError::Unavailable);
     QVERIFY(unavailableResult.descriptor.has_value());
     QVERIFY(!unavailableResult.descriptor->value.has_value());
+    Sink<DeviceParameterResult> unavailableWrite;
+    QCOMPARE(controller.requestWriteParameter(unavailableWidth->target, std::int64_t(640),
+        unavailableWidth->revision, unavailableWrite.completion()).error, DeviceParameterError::None);
+    QVERIFY(unavailableWrite.wait());
+    QCOMPARE(unavailableWrite.take().error, DeviceParameterError::Unavailable);
     {
         std::lock_guard<std::mutex> lock(fake.state.mutex);
         QCOMPARE(fake.state.unavailableCameraWidthReads, 0);
@@ -2560,8 +2565,55 @@ void FramegrabberControllerTests::parameterTreeCoversAppletAndCameraScopes()
     QVERIFY(availableWidth->value.has_value());
     QCOMPARE(std::get<std::int64_t>(*availableWidth->value), std::int64_t(1280));
 
+    // A family can share XML even when one model reports this feature not implemented.
     {
         std::lock_guard<std::mutex> lock(fake.state.mutex);
+        fake.state.cameraWidthImplemented = false;
+        // A confirmed NI takes precedence without reading the availability gate.
+        fake.state.failCameraAvailabilityReads = true;
+    }
+    parameters = inventory();
+    const auto* unimplementedWidth = findParameter(parameters.parameters, "Camera:cxp:0", "Width");
+    QVERIFY(unimplementedWidth != nullptr);
+    QVERIFY(!unimplementedWidth->available);
+    QVERIFY(!unimplementedWidth->readable && !unimplementedWidth->writable);
+    QVERIFY(!unimplementedWidth->value && !unimplementedWidth->integerMaximum);
+    QVERIFY(unimplementedWidth->observationError.empty());
+    QVERIFY(unimplementedWidth->revision != 0U);
+    Sink<DeviceParameterResult> unimplementedRead;
+    QCOMPARE(controller.requestReadParameter(unimplementedWidth->target,
+        unimplementedRead.completion()).error, DeviceParameterError::None);
+    QVERIFY(unimplementedRead.wait());
+    QCOMPARE(unimplementedRead.take().error, DeviceParameterError::Unavailable);
+    Sink<DeviceParameterResult> unimplementedWrite;
+    QCOMPARE(controller.requestWriteParameter(unimplementedWidth->target, std::int64_t(640),
+        unimplementedWidth->revision, unimplementedWrite.completion()).error, DeviceParameterError::None);
+    QVERIFY(unimplementedWrite.wait());
+    QCOMPARE(unimplementedWrite.take().error, DeviceParameterError::Unavailable);
+    {
+        std::lock_guard<std::mutex> lock(fake.state.mutex);
+        QCOMPARE(fake.state.notImplementedCameraWidthReads, 0);
+        QCOMPARE(fake.state.notImplementedCameraWidthWrites, 0);
+        fake.state.cameraWidthImplemented = true;
+        fake.state.failCameraAvailabilityReads = false;
+        fake.state.failCameraImplementationReads = true;
+    }
+    parameters = inventory();
+    const auto* unknownImplementation = findParameter(parameters.parameters, "Camera:cxp:0", "Width");
+    QVERIFY(unknownImplementation != nullptr);
+    QVERIFY(unknownImplementation->available && unknownImplementation->readable);
+    QVERIFY(!unknownImplementation->writable);
+    QVERIFY(unknownImplementation->value.has_value());
+    QCOMPARE(std::get<std::int64_t>(*unknownImplementation->value), std::int64_t(1280));
+    Sink<DeviceParameterResult> unverifiedImplementationWrite;
+    QCOMPARE(controller.requestWriteParameter(unknownImplementation->target, std::int64_t(640),
+        unknownImplementation->revision, unverifiedImplementationWrite.completion()).error,
+        DeviceParameterError::None);
+    QVERIFY(unverifiedImplementationWrite.wait());
+    QCOMPARE(unverifiedImplementationWrite.take().error, DeviceParameterError::BackendFailure);
+    {
+        std::lock_guard<std::mutex> lock(fake.state.mutex);
+        fake.state.failCameraImplementationReads = false;
         fake.state.grabbing = true;
     }
     parameters = inventory();

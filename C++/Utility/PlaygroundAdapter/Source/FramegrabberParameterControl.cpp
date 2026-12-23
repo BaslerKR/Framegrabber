@@ -429,6 +429,7 @@ void collectCategory(const CameraDocumentIndex& index, const QDomElement& catego
         declaration.unit = elementText(feature, QStringLiteral("Unit")).toStdString();
         declaration.accessMode = featureAccessMode(feature, index).toStdString();
         declaration.visibility = visibilityFrom(elementText(feature, QStringLiteral("Visibility")));
+        declaration.implementedFeature = elementText(feature, QStringLiteral("pIsImplemented")).toStdString();
         declaration.lockedFeature = elementText(feature, QStringLiteral("pIsLocked")).toStdString();
         declaration.availableFeature = elementText(feature, QStringLiteral("pIsAvailable")).toStdString();
         declaration.categoryPath = path;
@@ -604,8 +605,7 @@ DeviceParameterDescriptor FramegrabberSourceController::observeCameraParameter(
     const bool readable = mode.isEmpty() || mode == QStringLiteral("RW") || mode == QStringLiteral("RO");
     bool writable = (mode.isEmpty() || mode == QStringLiteral("RW") || mode == QStringLiteral("WO"))
         && !(_backend.isGrabbing && _backend.isGrabbing());
-    // Dynamic GenICam gates are read from the device, so a locked or unavailable feature is
-    // never reported writable from the static access mode alone.
+    // Dynamic GenICam gates take precedence over the static access mode.
     const auto readGate = [this, transport, dmaIndex](const std::string& feature, bool* value) {
         if (feature.empty() || !_backend.getCameraFeature) return false;
         Framegrabber::ParameterValue current = std::uint32_t{0};
@@ -619,8 +619,16 @@ DeviceParameterDescriptor FramegrabberSourceController::observeCameraParameter(
         if (!result.observationError.empty()) result.observationError += "; ";
         result.observationError += message;
     };
+    bool implemented = true;
+    if (!declaration.implementedFeature.empty()
+        && !readGate(declaration.implementedFeature, &implemented))
+    {
+        writable = false;
+        if (gateError) *gateError = "The camera implementation state could not be read.";
+    }
+    // A confirmed NI needs no remaining access probes, value, or limits.
     bool locked = false;
-    if (!declaration.lockedFeature.empty())
+    if (implemented && !declaration.lockedFeature.empty())
     {
         if (!readGate(declaration.lockedFeature, &locked))
         {
@@ -632,22 +640,16 @@ DeviceParameterDescriptor FramegrabberSourceController::observeCameraParameter(
             writable = false;
         }
     }
-    bool available = true;
-    if (!declaration.availableFeature.empty())
+    bool available = implemented;
+    if (implemented && !declaration.availableFeature.empty()
+        && !readGate(declaration.availableFeature, &available))
     {
-        if (!readGate(declaration.availableFeature, &available))
-        {
-            writable = false;
-            if (gateError) *gateError = "The camera availability state could not be read.";
-        }
-        else if (!available)
-        {
-            writable = false;
-        }
+        writable = false;
+        if (gateError) *gateError = "The camera availability state could not be read.";
     }
     // A verified unavailable node forbids reads as well as writes.
     result.readable = available && readable && result.kind != Kind::Command;
-    result.writable = writable;
+    result.writable = available && writable;
     result.available = available && (result.readable || result.writable);
     if (!result.available)
         result.unavailableReason = available

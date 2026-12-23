@@ -67,6 +67,10 @@ struct FramegrabberTestState
     bool failCameraGateReads = false;
     bool failCameraAvailabilityReads = false;
     bool cameraWidthAvailable = true;
+    bool cameraWidthImplemented = true;
+    bool failCameraImplementationReads = false;
+    int notImplementedCameraWidthReads = 0;
+    int notImplementedCameraWidthWrites = 0;
     int unavailableCameraWidthReads = 0;
     bool widthPrototypeMissing = false;
     bool disconnectBeforePrototype = false;
@@ -96,10 +100,17 @@ struct FramegrabberTestState
       <Unit>px</Unit>
       <Visibility>Beginner</Visibility>
       <pValue>WidthReg</pValue>
+      <pIsImplemented>WidthImplemented</pIsImplemented>
       <pIsAvailable>WidthAvailable</pIsAvailable>
     </Integer>
     <Integer Name="WidthReg">
       <AccessMode>RW</AccessMode>
+    </Integer>
+    <Integer Name="WidthImplemented">
+      <pValue>WidthImplementedReg</pValue>
+    </Integer>
+    <Integer Name="WidthImplementedReg">
+      <AccessMode>RO</AccessMode>
     </Integer>
     <Boolean Name="WidthAvailable">
       <pValue>WidthAvailableReg</pValue>
@@ -575,6 +586,11 @@ struct FramegrabberTestBackend
             std::lock_guard<std::mutex> lock(shared->mutex);
             if (name == "Width")
             {
+                if (!shared->cameraWidthImplemented)
+                {
+                    ++shared->notImplementedCameraWidthReads;
+                    return false;
+                }
                 if (!shared->cameraWidthAvailable) ++shared->unavailableCameraWidthReads;
                 const auto stored = shared->cameraValues.find(name);
                 value = std::int64_t{stored == shared->cameraValues.end()
@@ -590,6 +606,12 @@ struct FramegrabberTestBackend
             {
                 if (shared->failCameraGateReads) return false;
                 value = std::int64_t{1};
+                return true;
+            }
+            if (name == "WidthImplemented")
+            {
+                if (shared->failCameraImplementationReads) return false;
+                value = std::int64_t{shared->cameraWidthImplemented ? 1 : 0};
                 return true;
             }
             if (name == "WidthAvailable")
@@ -625,6 +647,11 @@ struct FramegrabberTestBackend
                                            const std::string& name,
                                            const Framegrabber::ParameterValue& value, bool) {
             std::lock_guard<std::mutex> lock(shared->mutex);
+            if (name == "Width" && !shared->cameraWidthImplemented)
+            {
+                ++shared->notImplementedCameraWidthWrites;
+                return false;
+            }
             if (const auto* number = std::get_if<std::int64_t>(&value))
                 shared->cameraValues[name] = std::to_string(*number);
             else if (const auto* number = std::get_if<double>(&value))
