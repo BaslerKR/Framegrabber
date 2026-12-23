@@ -512,7 +512,7 @@ private:
         const std::string where = "DMA(" + std::to_string(descriptor.dmaIndex) + ") ";
         try
         {
-            auto builder = frameBuilder();
+            auto builder = frameBuilder(descriptor.dmaIndex);
             std::string failure;
             const auto outcome = FramegrabberGraphicsFrameAdapter::buildFrame(builder, descriptor, gate, &failure);
             using BuildOutcome = FramegrabberGraphicsFrameAdapter::FrameBuildOutcome;
