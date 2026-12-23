@@ -172,11 +172,15 @@ if(FRAMEGRABBER_BUILD_PLAYGROUND_PLUGIN)
     playground_add_device_plugin(FramegrabberPlugin
         ID framegrabber
         NAME "Frame Grabber"
+        SUBTITLE "Basler Frame Grabber SDK"
         VERSION ${PROJECT_VERSION}
         DESCRIPTION "Discover Basler frame grabbers, load applets, and acquire images from multiple DMA channels."
         SOURCES Utility/PlaygroundAdapter/Plugin/FramegrabberPlugin.cpp
         LIBRARIES FramegrabberGraphicsAdapter Framegrabber::Framegrabber
         RUNTIME_FILES ${FRAMEGRABBER_PLUGIN_RUNTIME_FILES}
+        ENVIRONMENT
+            BASLER_FG_SDK_DIR=runtime
+            BASLER_FGSDK_LOGGING_CONFIG=runtime/bin/BaslerFgSdkLogging.properties
         ICON "${CMAKE_CURRENT_SOURCE_DIR}/Utility/PlaygroundAdapter/Package/icon.png"
     )
     # tools/plugins/workspace.py stages packages through this target name.

@@ -345,14 +345,6 @@ void indexNode(const Node& node, const std::string& parentTag, Index& index)
     return found == index.features.end() ? std::string{} : childText(*found->second, "AccessMode");
 }
 
-[[nodiscard]] Visibility visibilityOf(const std::string& visibility) noexcept
-{
-    if (visibility == "Expert") return Visibility::Advanced;
-    if (visibility == "Guru") return Visibility::Expert;
-    if (visibility == "Invisible") return Visibility::Hidden;
-    return Visibility::Basic;
-}
-
 void collectEnumEntries(const Node& node, std::vector<std::string>& entries)
 {
     if (node.tag == "EnumEntry")
@@ -413,7 +405,7 @@ void collectCategory(
         }
         declaration.unit = childText(feature, "Unit");
         declaration.accessMode = accessModeOf(feature, index);
-        declaration.visibility = visibilityOf(childText(feature, "Visibility"));
+        declaration.visibility = childText(feature, "Visibility");
         declaration.implementedFeature = childText(feature, "pIsImplemented");
         declaration.lockedFeature = childText(feature, "pIsLocked");
         declaration.availableFeature = childText(feature, "pIsAvailable");

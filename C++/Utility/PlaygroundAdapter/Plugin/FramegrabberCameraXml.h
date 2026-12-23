@@ -16,14 +16,6 @@
 namespace FramegrabberCameraXml
 {
 
-enum class Visibility
-{
-    Basic,
-    Advanced,
-    Expert,
-    Hidden
-};
-
 /** One flattened camera feature declaration copied from the SDK feature XML. */
 struct Declaration
 {
@@ -33,7 +25,8 @@ struct Declaration
     std::string description;
     std::string unit;
     std::string accessMode;
-    Visibility visibility = Visibility::Basic;
+    /** GenICam visibility text as declared in the XML (for example "Guru"); empty for the default. */
+    std::string visibility;
     std::string implementedFeature;
     std::string lockedFeature;
     std::string availableFeature;

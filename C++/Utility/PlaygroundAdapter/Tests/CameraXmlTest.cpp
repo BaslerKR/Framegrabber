@@ -6,8 +6,6 @@
 namespace
 {
 
-using FramegrabberCameraXml::Visibility;
-
 const FramegrabberCameraXml::Declaration* findByName(
     const std::vector<FramegrabberCameraXml::Declaration>& declarations, const std::string& name)
 {
@@ -94,7 +92,7 @@ int main()
 
     const auto* const triggerMode = findByName(declarations, "TriggerMode");
     assert(triggerMode != nullptr);
-    assert(triggerMode->visibility == Visibility::Expert);
+    assert(triggerMode->visibility == "Guru");
     assert(triggerMode->enumEntries == std::vector<std::string>({"Off", "On"}));
 
     const auto* const exposure = findByName(declarations, "ExposureTime");
@@ -102,7 +100,7 @@ int main()
     assert(exposure->description == "Exposure time in us");
     assert(exposure->unit == "us");
     assert(exposure->accessMode == "RW");
-    assert(exposure->visibility == Visibility::Advanced);
+    assert(exposure->visibility == "Expert");
     assert(exposure->lockedFeature == "ExposureLocked");
 
     const auto* const gain = findByName(declarations, "Gain");

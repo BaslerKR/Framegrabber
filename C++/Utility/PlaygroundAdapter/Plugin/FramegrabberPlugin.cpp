@@ -12,12 +12,9 @@
 
 #include <algorithm>
 #include <atomic>
-#include <chrono>
 #include <cmath>
 #include <cstdint>
-#include <cstdlib>
 #include <filesystem>
-#include <iterator>
 #include <functional>
 #include <limits>
 #include <map>
@@ -31,102 +28,9 @@
 #include <variant>
 #include <vector>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
-#include <dlfcn.h>
-#include <unistd.h>
-#endif
 
 namespace
 {
-
-// ---------------------------------------------------------------------------------------------
-// Vendor runtime environment
-// ---------------------------------------------------------------------------------------------
-
-/** The directory of this plugin module inside its staged package. */
-[[nodiscard]] std::optional<std::filesystem::path> moduleDirectory()
-{
-#ifdef _WIN32
-    HMODULE module = nullptr;
-    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
-                            reinterpret_cast<LPCWSTR>(&moduleDirectory), &module))
-    {
-        return std::nullopt;
-    }
-    wchar_t buffer[MAX_PATH] = {};
-    const DWORD length = GetModuleFileNameW(module, buffer, static_cast<DWORD>(std::size(buffer)));
-    FreeLibrary(module);
-    if (length == 0 || length >= std::size(buffer)) return std::nullopt;
-    return std::filesystem::path(std::wstring(buffer, length)).parent_path();
-#else
-    Dl_info info{};
-    if (dladdr(reinterpret_cast<void*>(&moduleDirectory), &info) == 0 || info.dli_fname == nullptr) return std::nullopt;
-    std::filesystem::path path(info.dli_fname);
-    if (path.is_relative()) path = std::filesystem::absolute(path);
-    return path.parent_path();
-#endif
-}
-
-void setEnvironmentVariable(const std::string& name, const std::filesystem::path& value)
-{
-#ifdef _WIN32
-    _putenv_s(name.c_str(), value.string().c_str());
-#else
-    ::setenv(name.c_str(), value.string().c_str(), 1);
-#endif
-}
-
-void prependToEnvironmentPath(const std::string& name, const std::vector<std::filesystem::path>& directories)
-{
-    std::string joined;
-    for (const auto& directory : directories)
-    {
-        if (!joined.empty()) joined += ';';
-        joined += directory.string();
-    }
-#ifdef _WIN32
-    const char* const current = std::getenv(name.c_str());
-    const std::string combined = current != nullptr && *current != '\0' ? joined + ';' + current : joined;
-    _putenv_s(name.c_str(), combined.c_str());
-#else
-    const char* const current = std::getenv(name.c_str());
-    std::string combined = joined;
-    for (char& separator : combined)
-    {
-        if (separator == ';') separator = ':';
-    }
-    if (current != nullptr && *current != '\0') combined += std::string(":") + current;
-    ::setenv(name.c_str(), combined.c_str(), 1);
-#endif
-}
-
-/**
- * Points the vendor SDK at the runtime staged with this package, once,
- * before any SDK library is used. Without a staged runtime (a development
- * build against an installed SDK) the inherited environment stays in charge.
- */
-void ensureVendorEnvironment()
-{
-    static std::once_flag once;
-    std::call_once(once, [] {
-        const auto directory = moduleDirectory();
-        if (!directory) return;
-        const std::filesystem::path runtime = *directory / "runtime";
-        const std::filesystem::path bin = runtime / "bin";
-        std::error_code error;
-        if (!std::filesystem::is_regular_file(bin / "BaslerFgSdkLogging.properties", error)) return;
-        setEnvironmentVariable("BASLER_FG_SDK_DIR", runtime);
-        setEnvironmentVariable("BASLER_FGSDK_LOGGING_CONFIG", bin / "BaslerFgSdkLogging.properties");
-        const std::vector<std::filesystem::path> libraryDirectories{
-            bin, bin / "plugins", runtime / "lib"};
-        prependToEnvironmentPath("PATH", libraryDirectories);
-#ifndef _WIN32
-        prependToEnvironmentPath("LD_LIBRARY_PATH", libraryDirectories);
-#endif
-    });
-}
 
 // ---------------------------------------------------------------------------------------------
 // Small conversions shared by parameters and actions
@@ -357,15 +261,12 @@ void applyNumericLimits(playground::ParameterState& state, const CoreLimits& lim
     return playground::ParameterType::Text;
 }
 
-[[nodiscard]] playground::ParameterLevel levelOf(const FramegrabberCameraXml::Visibility visibility)
+/** Maps the GenICam visibility text of a camera feature to a parameter level. */
+[[nodiscard]] playground::ParameterLevel levelOf(const std::string& visibility)
 {
-    switch (visibility)
-    {
-    case FramegrabberCameraXml::Visibility::Advanced: return playground::ParameterLevel::Advanced;
-    case FramegrabberCameraXml::Visibility::Expert: return playground::ParameterLevel::Expert;
-    case FramegrabberCameraXml::Visibility::Hidden: return playground::ParameterLevel::Hidden;
-    case FramegrabberCameraXml::Visibility::Basic: break;
-    }
+    if (visibility == "Expert") return playground::ParameterLevel::Advanced;
+    if (visibility == "Guru") return playground::ParameterLevel::Expert;
+    if (visibility == "Invisible") return playground::ParameterLevel::Hidden;
     return playground::ParameterLevel::Basic;
 }
 
@@ -464,7 +365,6 @@ public:
 protected:
     void open() override
     {
-        ensureVendorEnvironment();
         m_system = std::make_unique<FramegrabberSystem>(false);
         if (!m_system->isInitialized())
             throw playground::DeviceError("Frame grabber runtime initialization failed.",
@@ -486,9 +386,6 @@ protected:
                 if (status == Framegrabber::GrabbingStatus)
                 {
                     parametersChanged();
-                    runLater([this] {
-                        if (m_isOpen.load(std::memory_order_acquire)) refreshStatus();
-                    });
                 }
                 else if (status == Framegrabber::ConnectionStatus || status == Framegrabber::ConfigurationStatus)
                 {
@@ -526,14 +423,11 @@ protected:
         m_mcfTracking = ConfigurationTracking::Clean;
 
         declare();
-        m_isOpen.store(true, std::memory_order_release);
-        scheduleStatusPoll();
     }
 
     void close() override
     {
         if (m_grabber == nullptr && m_system == nullptr) return;
-        m_isOpen.store(false, std::memory_order_release);
         m_stopping.store(true, std::memory_order_release);
         if (m_grabber != nullptr)
         {
@@ -1615,15 +1509,6 @@ private:
 
     // Status ------------------------------------------------------------------
 
-    void scheduleStatusPoll()
-    {
-        runLater([this] {
-            if (!m_isOpen.load(std::memory_order_acquire)) return;
-            refreshStatus();
-            scheduleStatusPoll();
-        }, std::chrono::seconds(1));
-    }
-
     void refreshStatus()
     {
         if (m_grabber == nullptr) return;
@@ -1670,38 +1555,6 @@ private:
             }
         }
         setStatus(configuration);
-
-        const int dmaCount = opened ? m_grabber->getDMACount() : 0;
-        std::map<unsigned, Framegrabber::ChannelStatistics> byDma;
-        if (opened)
-        {
-            for (const auto& channel : m_grabber->acquisitionStatistics()) byDma[channel.dmaIndex] = channel;
-        }
-        for (int dma = 0; dma < dmaCount; ++dma)
-        {
-            playground::DeviceStatus line;
-            line.id = "dma-" + std::to_string(dma);
-            line.label = "DMA " + std::to_string(dma);
-            line.shortLabel = line.label;
-            line.group = "DMA statistics";
-            const auto found = byDma.find(static_cast<unsigned>(dma));
-            if (found != byDma.end())
-            {
-                std::uint64_t anomalies = 0;
-                for (const auto total : found->second.anomalies) anomalies += total;
-                line.value = "delivered " + std::to_string(found->second.delivered)
-                    + ", skipped " + std::to_string(found->second.skipped)
-                    + ", overwritten " + std::to_string(found->second.overwritten)
-                    + ", rejected " + std::to_string(found->second.rejected)
-                    + ", anomalies " + std::to_string(anomalies);
-            }
-            setStatus(std::move(line));
-        }
-        for (int dma = dmaCount; dma < m_statusDmaCount; ++dma)
-        {
-            removeStatus("dma-" + std::to_string(dma));
-        }
-        m_statusDmaCount = dmaCount;
     }
 
     FramegrabberSystem::BoardInfo m_board;
@@ -1710,11 +1563,9 @@ private:
     Framegrabber::CallbackId m_statusCallback = 0;
     Framegrabber::CallbackId m_nodeCallback = 0;
     Framegrabber::CallbackId m_captureEndedCallback = 0;
-    std::atomic<bool> m_isOpen{false};
     std::atomic<bool> m_stopping{true};
     ConfigurationTracking m_mcfTracking = ConfigurationTracking::Clean;
     int m_dmaCount = 0;
-    int m_statusDmaCount = 0;
     std::vector<std::string> m_declaredScopes;
     std::vector<std::string> m_cameraScopes;
     std::map<unsigned, std::vector<Framegrabber::AppletFeatureNode>> m_appletModels;
@@ -1728,13 +1579,9 @@ private:
 
 class FramegrabberPlugin final : public playground::DevicePlugin
 {
-public:
-    FramegrabberPlugin() { ensureVendorEnvironment(); }
-
 protected:
     std::vector<playground::DeviceInfo> findDevices() override
     {
-        ensureVendorEnvironment();
         std::unique_ptr<FramegrabberSystem> system;
         try
         {

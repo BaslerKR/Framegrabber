@@ -29,13 +29,13 @@ add_subdirectory(path/to/Framegrabber/C++ Framegrabber-build)
 target_link_libraries(consumer PRIVATE Framegrabber::Framegrabber)
 ```
 
-The module ships no Qt widget target. Enable `FRAMEGRABBER_BUILD_PLAYGROUND_PLUGIN` to build the widget-free device plugin; the host's standard device panel is its only session UI. The plugin declares the Configuration card (Applet and MCF lines with their action buttons) and per-DMA statistics lines as status; the host draws the panel from those lines and the declared actions alone.
+The module ships no Qt widget target. Enable `FRAMEGRABBER_BUILD_PLAYGROUND_PLUGIN` to build the widget-free device plugin; the host's standard device panel is its only session UI. The plugin declares the Configuration card (Applet and MCF lines with their action buttons) as status; the host draws the panel from those lines and the declared actions alone.
 
 The plugin-side adapter (`FramegrabberGraphicsAdapter`, built only with the plugin) fits each DMA image into a GraphicsFrame in host memory and performs the single DMA-to-frame copy with its overwrite check. The plugin delivers one GraphicsFrame per accepted DMA image, using the DMA index as the source index. It does not assemble frames across DMA channels; the consumer owns multi-source presentation. Device data is never rejected for a validation reason: the adapter fits it into a GraphicsEngine image and publishes it, and the only images that fail are a transfer that cannot be fitted at all, a frame storage refusal, or a copy that lost the overwrite check. Unusable images are reported as failed frames of their DMA source; refused storage is counted as dropped by the SDK and ends a waiting Single with the refusal reason.
 
 Every fit is recorded in a fixed-capacity per-frame anomaly record (`FramegrabberFrameAnomalies.h`, eight entries plus per-reason overflow counts, no allocation per frame) carried by the capture copy gate, counted per DMA in `ChannelStatistics::anomalies`, and logged for the first and every hundredth occurrence of each reason. The fits are: an unreadable or oversized `FG_TRANSFER_LEN` (the declared frame is assumed present, or only the DMA buffer is read), a short transfer, a partial row or a row below one pixel (planned at the declared geometry, bytes that exist copied, the rest zero-filled), padded or narrower rows (the delivered width is published), a pixel format without a GraphicsEngine layout (mapped to the nearest format by bit depth, otherwise the raw bytes as Mono8), a source stride below the format row size (rows copied into a wider stride), an odd YCbCr 4:2:2 width (last column trimmed) and an unusable geometry (raw bytes as Mono8 rows). A format with no known bit depth sizes the DMA buffers as one byte per pixel. A broken-looking image is intentional: the user judges it.
 
-The Playground device plugin is a separate MODULE built by one `playground_add_device_plugin()` call against the installed Plugin SDK. The plugin source includes only `<Playground/DevicePlugin.h>` and the module's own headers. Package identity (id `framegrabber`, name `Frame Grabber`, version from the project) is declared in that call; the staged vendor runtime (`runtime/bin`, `runtime/lib`, `runtime/dll`) is the curated payload of `Utility/PlaygroundAdapter/Package/RuntimeStaging.cmake`. Before the vendor SDK is first used, the plugin points `BASLER_FG_SDK_DIR` at its own staged `runtime` directory, `BASLER_FGSDK_LOGGING_CONFIG` at the staged logging properties, and prepends `runtime/bin`, `runtime/bin/plugins` and `runtime/lib` to the library search path.
+The Playground device plugin is a separate MODULE built by one `playground_add_device_plugin()` call against the installed Plugin SDK. The plugin source includes only `<Playground/DevicePlugin.h>` and the module's own headers. Package identity (id `framegrabber`, name `Frame Grabber`, version from the project) is declared in that call; the staged vendor runtime (`runtime/bin`, `runtime/lib`, `runtime/dll`) is the curated payload of `Utility/PlaygroundAdapter/Package/RuntimeStaging.cmake`. The same call declares the subtitle and the vendor environment (`BASLER_FG_SDK_DIR=runtime`, `BASLER_FGSDK_LOGGING_CONFIG=runtime/bin/BaslerFgSdkLogging.properties`), which Playground sets before the plugin loads; `bin` and `lib` are passed as separate runtime directories so each becomes a library directory of the package.
 
 ### Playground session contract
 
@@ -84,9 +84,8 @@ The Playground device plugin is a separate MODULE built by one `playground_add_d
   the applet-load buttons, and the MCF line (file name of the loaded
   configuration, "Modified" while applet parameters differ from it, "Unknown"
   when that cannot be confirmed, "Not loaded" without one) with the
-  configuration buttons. A DMA statistics card shows delivered, skipped,
-  overwritten, rejected and anomaly counts per DMA. Camera rediscovery stays in
-  the declared-actions row.
+  configuration buttons. Camera rediscovery stays in the declared-actions row;
+  per-DMA counters remain available from the `framegrabber.state` action.
 
 ### Capture metadata
 
