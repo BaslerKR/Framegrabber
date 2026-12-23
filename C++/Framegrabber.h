@@ -323,6 +323,19 @@ public:
     bool deregisterNodeUpdatedCallback(CallbackId id);
     void clearNodeUpdatedCallbacks();
 
+    /**
+     * @brief Reports that one DMA worker ended acquisition by itself.
+     * @note Called from the DMA worker when the driver ends the transfer, when
+     *       acquisition cannot start on the worker, or when camera startup fails
+     *       after grab() returned. It is not called for a requested stop or for
+     *       reaching the frame limit of grab(frames).
+     */
+    using CaptureEndedCallback = std::function<void(unsigned int dmaIndex,
+                                                    const std::string& reason)>;
+    CallbackId registerCaptureEndedCallback(CaptureEndedCallback callback);
+    bool deregisterCaptureEndedCallback(CallbackId id);
+    void clearCaptureEndedCallbacks();
+
     void setAppletPath(std::string path);
     [[nodiscard]] std::string appletPath() const;
     void setConfigurationPath(std::string path);
@@ -553,6 +566,10 @@ private:
     CallbackMap<NodeCallback> _nodeCallbacks;
     std::atomic<CallbackId> _nextNodeCallbackId{1};
 
+    mutable std::mutex _captureEndedCallbackMutex;
+    CallbackMap<CaptureEndedCallback> _captureEndedCallbacks;
+    std::atomic<CallbackId> _nextCaptureEndedCallbackId{1};
+
     mutable std::mutex _appletFeatureModelMutex;
     mutable std::unordered_map<unsigned int, std::vector<AppletFeatureNode>>
         _appletFeatureModels;
@@ -620,6 +637,7 @@ private:
                     CameraTransport transport,
                     unsigned int dmaIndex,
                     const std::string& nodeName);
+    void notifyCaptureEnded(unsigned int dmaIndex, const std::string& reason);
     void log(const std::string& message, bool warning = false) const;
 };
 

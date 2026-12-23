@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <limits>
-#include <optional>
 
 namespace
 {
@@ -59,16 +58,6 @@ namespace
     MAP_PIXEL_FORMAT(BayerRG12);
     MAP_PIXEL_FORMAT(BayerRG14);
     MAP_PIXEL_FORMAT(BayerRG16);
-    MAP_PIXEL_FORMAT(BayerGB8);
-    MAP_PIXEL_FORMAT(BayerGB10);
-    MAP_PIXEL_FORMAT(BayerGB12);
-    MAP_PIXEL_FORMAT(BayerGB14);
-    MAP_PIXEL_FORMAT(BayerGB16);
-    MAP_PIXEL_FORMAT(BayerBG8);
-    MAP_PIXEL_FORMAT(BayerBG10);
-    MAP_PIXEL_FORMAT(BayerBG12);
-    MAP_PIXEL_FORMAT(BayerBG14);
-    MAP_PIXEL_FORMAT(BayerBG16);
     MAP_PIXEL_FORMAT(BiColorRGBG8);
     MAP_PIXEL_FORMAT(BiColorRGBG10);
     MAP_PIXEL_FORMAT(BiColorRGBG12);
@@ -102,33 +91,8 @@ namespace
     }
     return GraphicsImageBitAlignment::Packed;
 }
-}
 
-namespace FramegrabberGraphicsFrameAdapter
-{
-GraphicsImagePixelFormat graphicsPixelFormat(const Framegrabber::PixelFormat format) noexcept
-{
-    return ::graphicsPixelFormat(format);
-}
-
-GraphicsImageBitAlignment graphicsBitAlignment(const Framegrabber::BitAlignment alignment) noexcept
-{
-    return ::graphicsBitAlignment(alignment);
-}
-
-namespace
-{
 constexpr std::size_t kRawRowBytes = 4096U;
-
-/** Layout fitted to one descriptor before the GraphicsEngine plan check. */
-struct FittedImage
-{
-    GraphicsImagePixelFormat format = GraphicsImagePixelFormat::Mono8;
-    int width = 0;
-    int height = 0;
-    std::size_t destinationStride = 0;
-    std::size_t sourceStride = 0;
-};
 
 [[nodiscard]] bool hasLayout(const GraphicsImagePixelFormat format) noexcept
 {
@@ -159,101 +123,57 @@ struct FittedImage
     }
 }
 
-/** Raw bytes as Mono8 rows; rows follow the delivered stride when it is usable. */
-[[nodiscard]] std::optional<FittedImage> rawFit(
-    const FramegrabberDetail::CaptureFrameDescriptor& descriptor) noexcept
-{
-    const std::size_t size = descriptor.size;
-    if (size == 0U) return std::nullopt;
-    const auto intMax = static_cast<std::size_t>((std::numeric_limits<int>::max)());
-    std::size_t width = descriptor.stride > 0 && static_cast<std::size_t>(descriptor.stride) <= size
-        ? static_cast<std::size_t>(descriptor.stride)
-        : (std::min)(size, kRawRowBytes);
-    if (size / width + (size % width != 0U ? 1U : 0U) > intMax)
-    {
-        width = size / intMax + 1U;
-    }
-    if (width > intMax) return std::nullopt;
-    const std::size_t height = size / width + (size % width != 0U ? 1U : 0U);
-    FittedImage fit;
-    fit.format = GraphicsImagePixelFormat::Mono8;
-    fit.width = static_cast<int>(width);
-    fit.height = static_cast<int>(height);
-    fit.destinationStride = width;
-    fit.sourceStride = width;
-    return fit;
-}
-
-/** Plans @p fit through GraphicsEngine; the planned destination holds `stride * height` bytes. */
-[[nodiscard]] GraphicsResult<GraphicsImageWriteLayout> planFit(
-    const FittedImage& fit,
-    const FramegrabberDetail::CaptureFrameDescriptor& descriptor,
-    GraphicsImageFailure* const failure) noexcept
-{
-    const auto rows = static_cast<std::size_t>(fit.height);
-    if (fit.destinationStride == 0U
-        || fit.destinationStride > static_cast<std::size_t>((std::numeric_limits<int>::max)()))
-    {
-        if (failure) *failure = GraphicsImageFailure::InvalidStride;
-        return GraphicsFrameError::InvalidInput;
-    }
-    if (rows != 0U && fit.destinationStride > (std::numeric_limits<std::size_t>::max)() / rows)
-    {
-        if (failure) *failure = GraphicsImageFailure::ExtentOverflow;
-        return GraphicsFrameError::InvalidInput;
-    }
-    alignas(16) static constexpr std::uint8_t kPlannedBytePlaceholder = 0U;
-    GraphicsImageWriterSource source;
-    source.data = &kPlannedBytePlaceholder;
-    source.size = fit.destinationStride * rows;
-    source.width = fit.width;
-    source.height = fit.height;
-    source.stride = static_cast<int>(fit.destinationStride);
-    source.pixelFormat = fit.format;
-    source.bitsPerPixel = descriptor.bitsPerPixel;
-    source.sourceFormat = descriptor.fgFormat;
-    source.bitAlignment = ::graphicsBitAlignment(descriptor.bitAlignment);
-    source.frameSequence = descriptor.frameSeq;
-    source.operation = GraphicsImageWriterOperation::Copy;
-    auto plan = planGraphicsImageWrite(source, failure);
-    if (!plan) return plan;
-    GraphicsImageWriteLayout layout = plan.value();
-    layout.sourceStride = fit.sourceStride;
-    return layout;
-}
-
 void noteAnomaly(
     FramegrabberDetail::FrameAnomalies* const anomalies,
     const FramegrabberDetail::FrameAnomalyReason reason,
     const FramegrabberDetail::CaptureFrameDescriptor& descriptor,
-    const GraphicsImageWriteLayout& layout) noexcept
+    const FramegrabberGraphicsFrameAdapter::FittedImage& fit,
+    const std::size_t plannedBytes) noexcept
 {
     if (!anomalies) return;
     FramegrabberDetail::FrameAnomalyEvidence evidence;
     evidence.reason = reason;
-    evidence.width = static_cast<std::uint32_t>(layout.width);
-    evidence.height = static_cast<std::uint32_t>(layout.height);
+    evidence.width = static_cast<std::uint32_t>(fit.width);
+    evidence.height = static_cast<std::uint32_t>(fit.height);
     evidence.sourceStride = descriptor.stride > 0 ? static_cast<std::uint64_t>(descriptor.stride) : 0U;
-    evidence.plannedBytes = layout.bytes;
+    evidence.plannedBytes = plannedBytes;
     evidence.readableBytes = descriptor.size;
     evidence.sourceFormat = descriptor.fgFormat;
     anomalies->add(evidence);
 }
+
+/** True when an int-sized layout of @p strideBytes by @p height rows is addressable. */
+[[nodiscard]] bool layoutAddressable(const std::size_t strideBytes, const std::size_t height) noexcept
+{
+    if (strideBytes == 0U
+        || strideBytes > static_cast<std::size_t>((std::numeric_limits<int>::max)()))
+    {
+        return false;
+    }
+    return height == 0U
+        || strideBytes <= (std::numeric_limits<std::size_t>::max)() / height;
+}
+} // namespace
+
+namespace FramegrabberGraphicsFrameAdapter
+{
+GraphicsImagePixelFormat graphicsPixelFormat(const Framegrabber::PixelFormat format) noexcept
+{
+    return ::graphicsPixelFormat(format);
 }
 
-GraphicsResult<GraphicsImageWriteLayout> planImage(
+GraphicsImageBitAlignment graphicsBitAlignment(const Framegrabber::BitAlignment alignment) noexcept
+{
+    return ::graphicsBitAlignment(alignment);
+}
+
+std::optional<FittedImage> fitImage(
     const FramegrabberDetail::CaptureFrameDescriptor& descriptor,
-    GraphicsImageFailure* const failure,
     FramegrabberDetail::FrameAnomalies* const anomalies) noexcept
 {
     using Reason = FramegrabberDetail::FrameAnomalyReason;
-    if (failure) *failure = GraphicsImageFailure::None;
     // Zero bytes is the only input without data to publish; everything else is fitted.
-    if (descriptor.size == 0U)
-    {
-        if (failure) *failure = GraphicsImageFailure::MissingBytes;
-        return GraphicsFrameError::InvalidInput;
-    }
+    if (descriptor.size == 0U) return std::nullopt;
 
     const GraphicsImagePixelFormat declared = ::graphicsPixelFormat(descriptor.pixelFormat);
     GraphicsImagePixelFormat format = declared;
@@ -283,174 +203,103 @@ GraphicsResult<GraphicsImageWriteLayout> planImage(
         const auto sourceStride = static_cast<std::size_t>(descriptor.stride);
         const bool padded = minimumRow != 0U && sourceStride < minimumRow;
         fit.sourceStride = sourceStride;
-        fit.destinationStride = padded ? minimumRow : sourceStride;
-        if (minimumRow != 0U)
+        const std::size_t addStride = padded ? minimumRow : sourceStride;
+        if (minimumRow != 0U && fit.width > 0
+            && layoutAddressable(addStride, static_cast<std::size_t>(fit.height))
+            && layoutAddressable(minimumRow, static_cast<std::size_t>(fit.height)))
         {
-            GraphicsImageFailure planFailure = GraphicsImageFailure::None;
-            const auto plan = planFit(fit, descriptor, &planFailure);
-            if (plan)
-            {
-                if (formatMapped) noteAnomaly(anomalies, Reason::UnknownFormatMapped, descriptor, plan.value());
-                if (trimmed) noteAnomaly(anomalies, Reason::OddWidthTrimmed, descriptor, plan.value());
-                if (padded) noteAnomaly(anomalies, Reason::StridePadded, descriptor, plan.value());
-                return plan;
-            }
+            fit.addStride = static_cast<int>(addStride);
+            const std::size_t plannedBytes = minimumRow * static_cast<std::size_t>(fit.height);
+            if (formatMapped) noteAnomaly(anomalies, Reason::UnknownFormatMapped, descriptor, fit, plannedBytes);
+            if (trimmed) noteAnomaly(anomalies, Reason::OddWidthTrimmed, descriptor, fit, plannedBytes);
+            if (padded) noteAnomaly(anomalies, Reason::StridePadded, descriptor, fit, plannedBytes);
+            return fit;
         }
     }
 
     // Last fit: no layout matches the delivered bytes, so publish them unchanged as Mono8 rows.
-    GraphicsImageFailure rawFailure = GraphicsImageFailure::ExtentOverflow;
-    const auto raw = rawFit(descriptor);
-    if (raw)
+    const auto intMax = static_cast<std::size_t>((std::numeric_limits<int>::max)());
+    std::size_t width = descriptor.stride > 0 && static_cast<std::size_t>(descriptor.stride) <= descriptor.size
+        ? static_cast<std::size_t>(descriptor.stride)
+        : (std::min)(descriptor.size, kRawRowBytes);
+    if (descriptor.size / width + (descriptor.size % width != 0U ? 1U : 0U) > intMax)
     {
-        const auto plan = planFit(*raw, descriptor, &rawFailure);
-        if (plan)
-        {
-            noteAnomaly(anomalies, hasLayout(format) ? Reason::InvalidGeometryRaw : Reason::UnknownFormatRaw,
-                descriptor, plan.value());
-            return plan;
-        }
+        width = descriptor.size / intMax + 1U;
     }
-    if (failure) *failure = rawFailure;
-    return GraphicsFrameError::InvalidInput;
+    if (width > intMax) return std::nullopt;
+    const std::size_t height = descriptor.size / width + (descriptor.size % width != 0U ? 1U : 0U);
+    if (height > intMax || !layoutAddressable(width, height)) return std::nullopt;
+    FittedImage fit;
+    fit.format = GraphicsImagePixelFormat::Mono8;
+    fit.width = static_cast<int>(width);
+    fit.height = static_cast<int>(height);
+    fit.sourceStride = width;
+    fit.addStride = static_cast<int>(width);
+    noteAnomaly(anomalies, hasLayout(format) ? Reason::InvalidGeometryRaw : Reason::UnknownFormatRaw,
+                descriptor, fit, width * height);
+    return fit;
 }
 
-GraphicsResult<GraphicsFrame> captureFrame(
-    GraphicsFrameContextSource& contextSource,
+FrameBuildOutcome buildFrame(
+    GraphicsFrameBuilder& builder,
     const FramegrabberDetail::CaptureFrameDescriptor& descriptor,
     FramegrabberDetail::CaptureCopyGate& copyGate,
-    GraphicsImageFailure* const outImageFailure,
-    GraphicsImage* const rejectedImage,
-    const std::atomic<bool>* const cancelled,
-    const std::atomic<bool>* const externalCancelled)
+    std::string* const failureReason)
 {
-    if (outImageFailure) *outImageFailure = GraphicsImageFailure::None;
-    const auto isCancelled = [cancelled, externalCancelled]() noexcept {
-        return (cancelled && cancelled->load(std::memory_order_acquire))
-            || (externalCancelled && externalCancelled->load(std::memory_order_acquire));
-    };
-    const auto recordRejected = [rejectedImage, &descriptor](
-        const GraphicsImagePixelFormat pixelFormat,
-        const int width,
-        const int height,
-        const int stride) noexcept {
-        if (!rejectedImage) return;
-        GraphicsImage rejected;
-        rejected.width = width;
-        rejected.height = height;
-        rejected.stride = stride;
-        rejected.bitsPerPixel = descriptor.bitsPerPixel;
-        rejected.sourceFormat = descriptor.fgFormat;
-        rejected.pixelFormat = pixelFormat;
-        rejected.bitAlignment = ::graphicsBitAlignment(descriptor.bitAlignment);
-        rejected.frameSequence = descriptor.frameSeq;
-        *rejectedImage = std::move(rejected);
-    };
-
-    if (isCancelled())
+    const auto fit = fitImage(descriptor, &copyGate.anomalies);
+    if (!fit)
     {
-        return GraphicsFrameError::Disconnected;
+        if (failureReason) *failureReason = "The DMA frame has no usable image layout.";
+        return FrameBuildOutcome::Unusable;
     }
 
-    GraphicsImageFailure planFailure = GraphicsImageFailure::None;
-    const auto plan = planImage(descriptor, &planFailure, &copyGate.anomalies);
-    if (!plan)
+    GraphicsImageSource source;
+    source.data = nullptr;
+    source.width = fit->width;
+    source.height = fit->height;
+    source.format = fit->format;
+    source.stride = fit->addStride;
+    auto image = builder.addImage("image", source, "Image");
+    image->bitsPerPixel = descriptor.bitsPerPixel;
+    image->sourceFormat = descriptor.fgFormat;
+    image->bitAlignment = ::graphicsBitAlignment(descriptor.bitAlignment);
+    image->frameSequence = descriptor.frameSeq;
+
+    std::uint8_t* const destination = image.data();
+    if (!destination) return FrameBuildOutcome::StorageRefused;
+
+    FramegrabberDetail::CaptureCopyPlan plan;
+    plan.capacity = image->pixels.sizeBytes();
+    plan.destinationStride = static_cast<std::size_t>(image->stride);
+    plan.rows = static_cast<std::size_t>(image->height);
+    plan.sourceStride = fit->sourceStride;
+    if (!copyGate.copyAndVerify(destination, plan)) return FrameBuildOutcome::CopyDropped;
+
+    GraphicsCaptureInfo& capture = image.capture();
+    if (descriptor.captureFacts.timestampTicks)
     {
-        if (outImageFailure) *outImageFailure = planFailure;
-        recordRejected(
-            ::graphicsPixelFormat(descriptor.pixelFormat),
-            descriptor.width,
-            descriptor.height,
-            descriptor.stride);
-        return plan.error();
+        capture.time.ticks = *descriptor.captureFacts.timestampTicks;
+        capture.time.clock = GraphicsClock::Device;
+    }
+    if (descriptor.captureFacts.timestampFrequency)
+    {
+        capture.time.ticksPerSecond = *descriptor.captureFacts.timestampFrequency;
     }
 
-    const GraphicsImageWriteLayout& layout = plan.value();
-    auto contextResult = contextSource.beginFrame(layout.bytes);
-    if (!contextResult)
-    {
-        return contextResult.error();
-    }
-    if (isCancelled())
-    {
-        return GraphicsFrameError::Disconnected;
-    }
-
-    GraphicsFrameBuilder builder(contextResult.value());
-    auto reserved = builder.reserve<std::uint8_t>(layout.bytes, layout.alignment);
-    if (!reserved)
-    {
-        if (outImageFailure) *outImageFailure = GraphicsImageFailure::StorageRefused;
-        recordRejected(layout.format, layout.width, layout.height, layout.strideBytes);
-        return reserved.error();
-    }
-
-    GraphicsWriteRegion<std::uint8_t> region = std::move(reserved).value();
-    FramegrabberDetail::CaptureCopyPlan copyPlan;
-    copyPlan.capacity = layout.bytes;
-    copyPlan.destinationStride = static_cast<std::size_t>(layout.strideBytes);
-    copyPlan.rows = static_cast<std::size_t>(layout.height);
-    copyPlan.sourceStride = layout.sourceStride;
-    if (!copyGate.copyAndVerify(region.data(), copyPlan))
-    {
-        // RAII destroys region and builder without sealing or publishing.
-        return GraphicsFrameError::InvalidInput;
-    }
-    if (isCancelled())
-    {
-        // RAII releases the unsealed write region on stop/cancellation before seal.
-        return GraphicsFrameError::Disconnected;
-    }
-
-    GraphicsImage image;
-    image.pixels = builder.seal(std::move(region));
-    image.width = layout.width;
-    image.height = layout.height;
-    image.stride = layout.strideBytes;
-    image.bitsPerPixel = descriptor.bitsPerPixel;
-    image.sourceFormat = descriptor.fgFormat;
-    image.pixelFormat = layout.format;
-    image.bitAlignment = ::graphicsBitAlignment(descriptor.bitAlignment);
-    image.frameSequence = descriptor.frameSeq;
-
-    const GraphicsImageFailure failure = imageFailure(image);
-    if (failure != GraphicsImageFailure::None)
-    {
-        if (outImageFailure) *outImageFailure = failure;
-        if (rejectedImage) *rejectedImage = std::move(image);
-        return GraphicsFrameError::InvalidInput;
-    }
-
-    builder.addImage("image", std::move(image), "Image");
-    GraphicsFrameMetadata metadata;
-    metadata.sourceName = "Framegrabber";
+    GraphicsFrameMetadata& metadata = builder.metadata();
     metadata.frameIndex = descriptor.frameSeq;
-    builder.setMetadata(std::move(metadata));
-    auto published = std::move(builder).publish();
-    if (!published)
+    if (descriptor.captureFacts.frameId)
     {
-        if (outImageFailure)
-        {
-            *outImageFailure = (published.error() == GraphicsFrameError::InvalidInput
-                                || published.error() == GraphicsFrameError::UnsealedWrite
-                                || published.error() == GraphicsFrameError::None)
-                ? GraphicsImageFailure::InvalidDimensions
-                : GraphicsImageFailure::StorageRefused;
-        }
-        recordRejected(layout.format, layout.width, layout.height, layout.strideBytes);
-        return published.error();
+        metadata.frameId = std::to_string(*descriptor.captureFacts.frameId);
     }
-    if (isCancelled())
+    if (descriptor.captureFacts.imageTag)
     {
-        return GraphicsFrameError::Disconnected;
+        metadata.attributes.setInteger(
+            "framegrabber.imageTag", static_cast<std::int64_t>(*descriptor.captureFacts.imageTag));
     }
-    return published;
-}
+    metadata.attributes.setInteger(
+        "framegrabber.captureSequence", static_cast<std::int64_t>(descriptor.frameSeq));
 
-GraphicsImageFailure imageFailure(const GraphicsImage& image) noexcept
-{
-    if (!image.data()) return GraphicsImageFailure::MissingBytes;
-    return GraphicsImageValidation::layoutFailure(
-        image.pixelFormat, image.width, image.height, image.stride, image.pixels.size());
+    return FrameBuildOutcome::Built;
 }
-}
+} // namespace FramegrabberGraphicsFrameAdapter

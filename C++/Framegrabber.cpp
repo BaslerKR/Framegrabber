@@ -781,6 +781,7 @@ void Framegrabber::releaseResourceClaim()
 Framegrabber::~Framegrabber()
 {
     close();
+    clearCaptureEndedCallbacks();
     clearNodeUpdatedCallbacks();
     clearGrabCallbacks();
     clearStatusCallbacks();
@@ -841,6 +842,25 @@ bool Framegrabber::deregisterNodeUpdatedCallback(const CallbackId id)
 void Framegrabber::clearNodeUpdatedCallbacks()
 {
     clearCallbacks(_nodeCallbackMutex, _nodeCallbacks);
+}
+
+Framegrabber::CallbackId Framegrabber::registerCaptureEndedCallback(CaptureEndedCallback callback)
+{
+    return registerCallback(
+        _captureEndedCallbackMutex,
+        _captureEndedCallbacks,
+        _nextCaptureEndedCallbackId,
+        std::move(callback));
+}
+
+bool Framegrabber::deregisterCaptureEndedCallback(const CallbackId id)
+{
+    return deregisterCallback(_captureEndedCallbackMutex, _captureEndedCallbacks, id);
+}
+
+void Framegrabber::clearCaptureEndedCallbacks()
+{
+    clearCallbacks(_captureEndedCallbackMutex, _captureEndedCallbacks);
 }
 
 void Framegrabber::setAppletPath(std::string path)
@@ -2138,9 +2158,14 @@ void Framegrabber::startChannel(const unsigned int dmaIndex, const std::size_t f
                                  channelPtr->memory);
                 if (acquireResult != FG_OK)
                 {
-                    log("DMA(" + std::to_string(dmaIndex) + ") acquisition start failed: " +
-                            safeString(Fg_getErrorDescription(nullptr, acquireResult)),
-                        true);
+                    const std::string reason =
+                        "DMA(" + std::to_string(dmaIndex) + ") acquisition start failed: " +
+                        safeString(Fg_getErrorDescription(nullptr, acquireResult)) + ".";
+                    log(reason, true);
+                    if (!channelPtr->stopRequested.load(std::memory_order_acquire))
+                    {
+                        notifyCaptureEnded(dmaIndex, reason);
+                    }
                     finishChannel(*channelPtr);
                     return;
                 }
@@ -2150,9 +2175,14 @@ void Framegrabber::startChannel(const unsigned int dmaIndex, const std::size_t f
                 {
                     // A CXP channel cannot deliver frames without its camera stream.
                     // Stop the DMA worker instead of spinning the frame wait loop.
-                    log("DMA(" + std::to_string(dmaIndex)
-                            + ") camera startup failed; stopping the DMA worker.",
-                        true);
+                    const std::string reason =
+                        "DMA(" + std::to_string(dmaIndex)
+                        + ") camera startup failed; acquisition cannot start.";
+                    log(reason, true);
+                    if (!channelPtr->stopRequested.load(std::memory_order_acquire))
+                    {
+                        notifyCaptureEnded(dmaIndex, reason);
+                    }
                     finishChannel(*channelPtr);
                     return;
                 }
@@ -2223,12 +2253,14 @@ void Framegrabber::startChannel(const unsigned int dmaIndex, const std::size_t f
                         {
                             // FG_TRANSFER_NOT_ACTIVE: the driver ended the acquisition, for
                             // example after its FG_TIMEOUT. Waiting again cannot succeed.
-                            log("DMA(" + std::to_string(dmaIndex) + ") acquisition ended: "
-                                    + safeString(Fg_getErrorDescription(
-                                        nullptr,
-                                        static_cast<int>(picture)))
-                                    + " (" + std::to_string(picture) + ").",
-                                true);
+                            const std::string reason =
+                                "DMA(" + std::to_string(dmaIndex) + ") acquisition ended: "
+                                + safeString(Fg_getErrorDescription(
+                                    nullptr,
+                                    static_cast<int>(picture)))
+                                + " (" + std::to_string(picture) + ").";
+                            log(reason, true);
+                            notifyCaptureEnded(dmaIndex, reason);
                         }
                         break;
                     }
@@ -4705,6 +4737,35 @@ void Framegrabber::notifyNode(const FeatureSource source,
         catch (...)
         {
             log("Node callback failed with an unknown exception.", true);
+        }
+    }
+}
+
+void Framegrabber::notifyCaptureEnded(const unsigned int dmaIndex, const std::string& reason)
+{
+    CallbackReentry callbackReentry(*this);
+    std::vector<CaptureEndedCallback> callbacks;
+    {
+        std::lock_guard<std::mutex> lock(_captureEndedCallbackMutex);
+        callbacks.reserve(_captureEndedCallbacks.size());
+        for (const auto& item : _captureEndedCallbacks)
+        {
+            callbacks.push_back(item.second);
+        }
+    }
+    for (const CaptureEndedCallback& callback : callbacks)
+    {
+        try
+        {
+            callback(dmaIndex, reason);
+        }
+        catch (const std::exception& exception)
+        {
+            log(std::string("Capture-ended callback failed: ") + exception.what(), true);
+        }
+        catch (...)
+        {
+            log("Capture-ended callback failed with an unknown exception.", true);
         }
     }
 }

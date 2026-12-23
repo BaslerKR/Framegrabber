@@ -1,10 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 project(Framegrabber VERSION 0.4.0 LANGUAGES C CXX)
 
-option(FRAMEGRABBER_BUILD_PLAYGROUND_ADAPTER
-    "Build the optional Framegrabber Playground adapter target."
-    OFF
-)
 option(FRAMEGRABBER_BUILD_PLAYGROUND_PLUGIN
     "Build the Framegrabber Playground device plugin MODULE."
     OFF
@@ -13,18 +9,9 @@ option(FRAMEGRABBER_BUILD_TESTS "Build focused Framegrabber adapter tests." OFF)
 option(FRAMEGRABBER_BUILD_HARDWARE_TESTS
     "Build the opt-in FrameGrabberTest hardware smoke test."
     OFF)
-option(FRAMEGRABBER_BUILD_PLAYGROUND_LOOPBACK_TESTS
-    "Build the Playground parameter loopback test for the Framegrabber controller."
-    OFF
-)
-set(FRAMEGRABBER_PLAYGROUND_SOURCE_DIR "" CACHE PATH
-    "Playground checkout used only by the opt-in loopback test.")
 
-if(FRAMEGRABBER_BUILD_PLAYGROUND_PLUGIN)
-    set(FRAMEGRABBER_BUILD_PLAYGROUND_ADAPTER ON)
-endif()
 if(PROJECT_NAME STREQUAL "Framegrabber" AND PROJECT_IS_TOP_LEVEL AND
-   (FRAMEGRABBER_BUILD_PLAYGROUND_ADAPTER OR FRAMEGRABBER_BUILD_PLAYGROUND_PLUGIN))
+   FRAMEGRABBER_BUILD_PLAYGROUND_PLUGIN)
     find_package(PlaygroundPluginSDK CONFIG REQUIRED)
     set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 endif()
@@ -72,6 +59,7 @@ add_library(Framegrabber STATIC
     FramegrabberSystem.cpp
 )
 add_library(Framegrabber::Framegrabber ALIAS Framegrabber)
+set_target_properties(Framegrabber PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 target_include_directories(Framegrabber
     PUBLIC
@@ -142,38 +130,55 @@ if(SISOPLATFORM_DEFINITIONS)
     target_compile_definitions(Framegrabber PRIVATE ${SISOPLATFORM_DEFINITIONS})
 endif()
 
-if(FRAMEGRABBER_BUILD_PLAYGROUND_ADAPTER)
+if(FRAMEGRABBER_BUILD_PLAYGROUND_PLUGIN)
     if(NOT TARGET GraphicsEngine::Contracts)
         message(FATAL_ERROR
-            "[Framegrabber] FRAMEGRABBER_BUILD_PLAYGROUND_ADAPTER=ON requires "
-            "GraphicsEngine::Contracts. Add GraphicsEngine first or disable the adapter."
+            "[Framegrabber] FRAMEGRABBER_BUILD_PLAYGROUND_PLUGIN=ON requires "
+            "GraphicsEngine::Contracts from the installed Plugin SDK."
         )
     endif()
 
-    add_library(FramegrabberPlaygroundAdapter STATIC
+    # The part of the plugin that needs the GraphicsEngine SDK: fitting DMA
+    # frames into GraphicsFrames and reading camera feature declarations.
+    add_library(FramegrabberGraphicsAdapter STATIC
         Utility/PlaygroundAdapter/FramegrabberGraphicsFrameAdapter.h
         Utility/PlaygroundAdapter/FramegrabberGraphicsFrameAdapter.cpp
-        Utility/PlaygroundAdapter/FramegrabberGraphicsFrameStream.h
-        Utility/PlaygroundAdapter/FramegrabberGraphicsFrameStream.cpp
+        Utility/PlaygroundAdapter/Plugin/FramegrabberCameraXml.h
+        Utility/PlaygroundAdapter/Plugin/FramegrabberCameraXml.cpp
     )
-    add_library(
-        Framegrabber::PlaygroundAdapter
-        ALIAS FramegrabberPlaygroundAdapter
-    )
-    target_compile_features(FramegrabberPlaygroundAdapter PUBLIC cxx_std_17)
-    target_compile_definitions(FramegrabberPlaygroundAdapter PUBLIC
+    set_target_properties(FramegrabberGraphicsAdapter PROPERTIES
+        POSITION_INDEPENDENT_CODE ON)
+    target_compile_features(FramegrabberGraphicsAdapter PUBLIC cxx_std_17)
+    target_compile_definitions(FramegrabberGraphicsAdapter PUBLIC
         $<$<PLATFORM_ID:Windows>:NOMINMAX>)
-    target_include_directories(FramegrabberPlaygroundAdapter
+    target_include_directories(FramegrabberGraphicsAdapter
         PUBLIC
             "${CMAKE_CURRENT_SOURCE_DIR}"
             "${CMAKE_CURRENT_SOURCE_DIR}/Utility/PlaygroundAdapter"
+            "${CMAKE_CURRENT_SOURCE_DIR}/Utility/PlaygroundAdapter/Plugin"
     )
-    target_link_libraries(FramegrabberPlaygroundAdapter
+    target_link_libraries(FramegrabberGraphicsAdapter
         PUBLIC
             Framegrabber::Framegrabber
             GraphicsEngine::Contracts
     )
-    message(STATUS "[Framegrabber] Framegrabber::PlaygroundAdapter enabled.")
+
+    include("${CMAKE_CURRENT_SOURCE_DIR}/Utility/PlaygroundAdapter/Package/RuntimeStaging.cmake")
+    framegrabber_stage_plugin_runtime(FRAMEGRABBER_PLUGIN_RUNTIME_FILES)
+
+    playground_add_device_plugin(FramegrabberPlugin
+        ID framegrabber
+        NAME "Frame Grabber"
+        VERSION ${PROJECT_VERSION}
+        DESCRIPTION "Discover Basler frame grabbers, load applets, and acquire images from multiple DMA channels."
+        SOURCES Utility/PlaygroundAdapter/Plugin/FramegrabberPlugin.cpp
+        LIBRARIES FramegrabberGraphicsAdapter Framegrabber::Framegrabber
+        RUNTIME_FILES ${FRAMEGRABBER_PLUGIN_RUNTIME_FILES}
+        ICON "${CMAKE_CURRENT_SOURCE_DIR}/Utility/PlaygroundAdapter/Package/icon.png"
+    )
+    # tools/plugins/workspace.py stages packages through this target name.
+    add_custom_target(FramegrabberPluginPackageStage DEPENDS FramegrabberPluginPackage)
+    message(STATUS "[Framegrabber] FramegrabberPlugin enabled.")
 
     if(FRAMEGRABBER_BUILD_TESTS)
         enable_testing()
@@ -182,147 +187,23 @@ if(FRAMEGRABBER_BUILD_PLAYGROUND_ADAPTER)
         )
         target_link_libraries(framegrabber_graphics_image_adapter_test
             PRIVATE
-                Framegrabber::PlaygroundAdapter
+                FramegrabberGraphicsAdapter
         )
         add_test(
             NAME framegrabber_graphics_image_adapter_test
             COMMAND framegrabber_graphics_image_adapter_test
         )
-    endif()
-endif()
-
-if(FRAMEGRABBER_BUILD_PLAYGROUND_PLUGIN)
-    if(NOT FRAMEGRABBER_BUILD_PLAYGROUND_ADAPTER)
-        message(FATAL_ERROR
-            "[Framegrabber] FRAMEGRABBER_BUILD_PLAYGROUND_PLUGIN=ON requires "
-            "FRAMEGRABBER_BUILD_PLAYGROUND_ADAPTER."
+        add_executable(framegrabber_camera_xml_test
+            Utility/PlaygroundAdapter/Tests/CameraXmlTest.cpp
         )
-    endif()
-    if(NOT TARGET Playground::DeviceRuntimeContract)
-        message(FATAL_ERROR
-            "[Framegrabber] FRAMEGRABBER_BUILD_PLAYGROUND_PLUGIN=ON requires "
-            "Playground::DeviceRuntimeContract."
+        target_link_libraries(framegrabber_camera_xml_test
+            PRIVATE
+                FramegrabberGraphicsAdapter
         )
-    endif()
-    find_package(Qt6 REQUIRED COMPONENTS Core Concurrent Xml)
-
-    add_library(FramegrabberPlugin MODULE
-        Utility/PlaygroundAdapter/Plugin/FramegrabberPlugin.cpp
-        Utility/PlaygroundAdapter/Source/FramegrabberSourceController.h
-        Utility/PlaygroundAdapter/Source/FramegrabberSourceController.cpp
-        Utility/PlaygroundAdapter/Source/FramegrabberParameterControl.cpp
-        Utility/PlaygroundAdapter/Source/FramegrabberParameterNotifications.h
-        Utility/PlaygroundAdapter/Source/FramegrabberParameterNotifications.cpp
-    )
-    playground_sdk_add_runtime_contract(FramegrabberPlugin)
-    set_target_properties(FramegrabberPlugin PROPERTIES
-        PREFIX ""
-        OUTPUT_NAME FramegrabberPlugin
-        AUTOMOC ON
-        PLAYGROUND_PLUGIN_PACKAGE
-            "${CMAKE_CURRENT_SOURCE_DIR}/Utility/PlaygroundAdapter/Package/Package.cmake"
-        PLAYGROUND_PLUGIN_PACKAGE_PAYLOAD_DIR
-            "${CMAKE_CURRENT_SOURCE_DIR}/Utility/PlaygroundAdapter/Package/Payload"
-    )
-    target_compile_features(FramegrabberPlugin PRIVATE cxx_std_17)
-    target_include_directories(FramegrabberPlugin PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}"
-        "${CMAKE_CURRENT_SOURCE_DIR}/Utility/PlaygroundAdapter/Source"
-        "${CMAKE_CURRENT_SOURCE_DIR}/Utility/PlaygroundAdapter/Plugin"
-    )
-    target_link_libraries(FramegrabberPlugin PRIVATE
-        Playground::DeviceRuntimeContract
-        Framegrabber::PlaygroundAdapter
-        Qt6::Core
-        Qt6::Concurrent
-        Qt6::Xml
-    )
-    include("${CMAKE_CURRENT_SOURCE_DIR}/Utility/PlaygroundAdapter/Package/RuntimeStaging.cmake")
-    framegrabber_prepare_playground_plugin_runtime(FramegrabberPlugin)
-    if(PROJECT_NAME STREQUAL "Framegrabber" AND PROJECT_IS_TOP_LEVEL)
-        if(APPLE)
-            set_target_properties(FramegrabberPlugin PROPERTIES BUILD_WITH_INSTALL_RPATH ON
-                INSTALL_RPATH "@loader_path/runtime;@executable_path/../Frameworks")
-        elseif(UNIX)
-            set_target_properties(FramegrabberPlugin PROPERTIES BUILD_WITH_INSTALL_RPATH ON
-                INSTALL_RPATH "$ORIGIN/runtime")
-        endif()
-        playground_sdk_package_plugin(FramegrabberPlugin
-            PACKAGE_FILE "${CMAKE_CURRENT_SOURCE_DIR}/Utility/PlaygroundAdapter/Package/Package.cmake"
-            ICON "${CMAKE_CURRENT_SOURCE_DIR}/Utility/PlaygroundAdapter/Package/icon.png")
-    endif()
-    message(STATUS "[Framegrabber] FramegrabberPlugin enabled.")
-    if(FRAMEGRABBER_BUILD_TESTS)
-        find_package(Qt6 REQUIRED COMPONENTS Test Network)
-        add_executable(FramegrabberControllerTests
-            Tests/FramegrabberControllerTests.cpp
-            Utility/PlaygroundAdapter/Source/FramegrabberSourceController.cpp
-            Utility/PlaygroundAdapter/Source/FramegrabberSourceController.h
-            Utility/PlaygroundAdapter/Source/FramegrabberParameterControl.cpp
-            Utility/PlaygroundAdapter/Source/FramegrabberParameterNotifications.cpp
-            Utility/PlaygroundAdapter/Source/FramegrabberParameterNotifications.h
+        add_test(
+            NAME framegrabber_camera_xml_test
+            COMMAND framegrabber_camera_xml_test
         )
-        set_target_properties(FramegrabberControllerTests PROPERTIES AUTOMOC ON)
-        playground_sdk_add_runtime_contract(FramegrabberControllerTests)
-        target_include_directories(FramegrabberControllerTests PRIVATE
-            "${CMAKE_CURRENT_SOURCE_DIR}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/Utility/PlaygroundAdapter"
-            "${CMAKE_CURRENT_SOURCE_DIR}/Utility/PlaygroundAdapter/Source"
-        )
-        target_link_libraries(FramegrabberControllerTests PRIVATE
-            Playground::DeviceRuntimeContract
-            Framegrabber::PlaygroundAdapter
-            Qt6::Test
-            Qt6::Concurrent
-            Qt6::Xml
-        )
-        add_test(NAME FramegrabberControllerTests COMMAND FramegrabberControllerTests)
-        set_tests_properties(FramegrabberControllerTests PROPERTIES
-            ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
-
-        if(FRAMEGRABBER_BUILD_PLAYGROUND_LOOPBACK_TESTS)
-            if(NOT FRAMEGRABBER_PLAYGROUND_SOURCE_DIR OR NOT EXISTS
-               "${FRAMEGRABBER_PLAYGROUND_SOURCE_DIR}/modules/DeviceRuntime/src/DeviceRuntime/Protocol/DeviceParameterLoopback.cpp")
-                message(FATAL_ERROR
-                    "[Framegrabber] FRAMEGRABBER_BUILD_PLAYGROUND_LOOPBACK_TESTS=ON requires "
-                    "FRAMEGRABBER_PLAYGROUND_SOURCE_DIR to name a Playground checkout "
-                    "with the DeviceRuntime module sources."
-                )
-            endif()
-            add_executable(FramegrabberParameterLoopbackTests
-                Tests/FramegrabberParameterLoopbackTests.cpp
-                Utility/PlaygroundAdapter/Source/FramegrabberSourceController.cpp
-                Utility/PlaygroundAdapter/Source/FramegrabberSourceController.h
-                Utility/PlaygroundAdapter/Source/FramegrabberParameterControl.cpp
-                Utility/PlaygroundAdapter/Source/FramegrabberParameterNotifications.cpp
-                Utility/PlaygroundAdapter/Source/FramegrabberParameterNotifications.h
-                "${FRAMEGRABBER_PLAYGROUND_SOURCE_DIR}/modules/DeviceRuntime/src/DeviceRuntime/Protocol/DeviceParameterLoopback.cpp"
-                "${FRAMEGRABBER_PLAYGROUND_SOURCE_DIR}/modules/DeviceRuntime/src/DeviceRuntime/Protocol/DeviceParameterService.cpp"
-                "${FRAMEGRABBER_PLAYGROUND_SOURCE_DIR}/modules/DeviceRuntime/src/DeviceRuntime/Protocol/DeviceRuntimeProtocol.cpp"
-                "${FRAMEGRABBER_PLAYGROUND_SOURCE_DIR}/modules/DeviceRuntime/src/DeviceRuntime/Contract/AbstractSourceController.h"
-            )
-            set_target_properties(FramegrabberParameterLoopbackTests PROPERTIES AUTOMOC ON)
-            target_include_directories(FramegrabberParameterLoopbackTests PRIVATE
-                "${CMAKE_CURRENT_SOURCE_DIR}"
-                "${CMAKE_CURRENT_SOURCE_DIR}/Utility/PlaygroundAdapter"
-                "${CMAKE_CURRENT_SOURCE_DIR}/Utility/PlaygroundAdapter/Source"
-                "${FRAMEGRABBER_PLAYGROUND_SOURCE_DIR}/modules/DeviceRuntime/src"
-                "${FRAMEGRABBER_PLAYGROUND_SOURCE_DIR}/src/Tools"
-                "${FRAMEGRABBER_PLAYGROUND_SOURCE_DIR}/src/Api"
-                "${FRAMEGRABBER_PLAYGROUND_SOURCE_DIR}/src"
-            )
-            target_link_libraries(FramegrabberParameterLoopbackTests PRIVATE
-                Playground::DeviceRuntimeContract
-                Framegrabber::PlaygroundAdapter
-                Qt6::Test
-                Qt6::Concurrent
-                Qt6::Xml
-                Qt6::Network
-            )
-            add_test(NAME FramegrabberParameterLoopbackTests COMMAND FramegrabberParameterLoopbackTests)
-            set_tests_properties(FramegrabberParameterLoopbackTests PROPERTIES
-                ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
-        endif()
     endif()
 endif()
 
