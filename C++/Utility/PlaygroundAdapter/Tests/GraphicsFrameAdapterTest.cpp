@@ -121,7 +121,8 @@ int main()
         assert(resource->descriptor.capture.time.ticks == 999U);
         assert(resource->descriptor.capture.time.ticksPerSecond == 1000U);
         assert(resource->descriptor.capture.time.clock == GraphicsClock::Device);
-        assert(built.frame->metadata().frameIndex == 9U);
+        // The frame index stays unset; the SDK numbers each source when delivering.
+        assert(built.frame->metadata().frameIndex == 0U);
         assert(built.frame->metadata().frameId == "123");
         const auto* const tag = built.frame->metadata().attributes.find("framegrabber.imageTag");
         assert(tag != nullptr && tag->integer == 7);

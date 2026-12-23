@@ -287,7 +287,6 @@ FrameBuildOutcome buildFrame(
     }
 
     GraphicsFrameMetadata& metadata = builder.metadata();
-    metadata.frameIndex = descriptor.frameSeq;
     if (descriptor.captureFacts.frameId)
     {
         metadata.frameId = std::to_string(*descriptor.captureFacts.frameId);

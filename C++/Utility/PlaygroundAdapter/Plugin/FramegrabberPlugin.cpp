@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -347,8 +348,6 @@ void applyNumericLimits(playground::ParameterState& state, const CoreLimits& lim
     return text != nullptr ? *text : std::string{};
 }
 
-} // namespace
-
 // ---------------------------------------------------------------------------------------------
 // One board
 // ---------------------------------------------------------------------------------------------
@@ -472,12 +471,8 @@ protected:
 
     void beforeReading() override
     {
+        // One read does not refresh every DMA: findAppletNode() fetches a missing model on demand.
         m_appletModels.clear();
-        if (m_grabber == nullptr || !m_grabber->isOpened()) return;
-        for (int dma = 0; dma < m_dmaCount; ++dma)
-        {
-            refreshAppletModel(static_cast<unsigned>(dma));
-        }
     }
 
 private:
@@ -538,8 +533,8 @@ private:
             if (outcome == BuildOutcome::CopyDropped)
             {
                 if (m_stopping.load(std::memory_order_acquire)) return Outcome::AbortedStop;
-                log(playground::LogLevel::Warning,
-                    where + "frame dropped because its buffer was overwritten during the copy.");
+                frameFailed("The frame was dropped because its buffer was overwritten during the copy.",
+                            descriptor.dmaIndex);
                 return Outcome::DroppedInvalidOrFailed;
             }
             auto published = builder.publish();
@@ -666,8 +661,8 @@ private:
                                        [this, dmaIndex, parameterId] {
                                            executeAppletCommand(dmaIndex, parameterId);
                                        },
-                                       [this, dmaIndex, parameterId, kind] {
-                                           return readAppletCommandState(dmaIndex, parameterId, kind);
+                                       [this, dmaIndex, parameterId] {
+                                           return readAppletCommandState(dmaIndex, parameterId);
                                        });
                         }
                         else
@@ -676,14 +671,28 @@ private:
                                          [this, dmaIndex, parameterId, kind] {
                                              return readAppletParameter(dmaIndex, parameterId, kind);
                                          },
-                                         [this, dmaIndex, parameterId, kind, name](const playground::ParameterValue& value) {
-                                             writeAppletParameter(dmaIndex, parameterId, kind, name, value);
+                                         [this, dmaIndex, parameterId, kind](const playground::ParameterValue& value) {
+                                             writeAppletParameter(dmaIndex, parameterId, kind, value);
                                          });
                         }
                     }
                 };
             flatten(model);
         }
+    }
+
+    /** Re-declares the camera scopes from the core's current camera list. */
+    void refreshCameraDeclarations()
+    {
+        for (const std::string& scope : m_cameraScopes) removeParameters(scope);
+        m_declaredScopes.erase(std::remove_if(m_declaredScopes.begin(), m_declaredScopes.end(),
+                                              [this](const std::string& scope) {
+                                                  return std::find(m_cameraScopes.begin(), m_cameraScopes.end(),
+                                                                 scope) != m_cameraScopes.end();
+                                              }),
+                               m_declaredScopes.end());
+        m_cameraDeclarations.clear();
+        declareCameraParameters();
     }
 
     void declareCameraParameters()
@@ -849,7 +858,7 @@ private:
     }
 
     [[nodiscard]] playground::ParameterState readAppletCommandState(
-        const unsigned dmaIndex, const std::int64_t parameterId, const Framegrabber::AppletFeatureKind)
+        const unsigned dmaIndex, const std::int64_t parameterId)
     {
         playground::ParameterState state;
         const auto node = findAppletNode(dmaIndex, parameterId);
@@ -865,7 +874,7 @@ private:
     }
 
     void writeAppletParameter(const unsigned dmaIndex, const std::int64_t parameterId,
-                              const Framegrabber::AppletFeatureKind kind, const std::string& name,
+                              const Framegrabber::AppletFeatureKind kind,
                               const playground::ParameterValue& value)
     {
         using Kind = Framegrabber::AppletFeatureKind;
@@ -930,7 +939,6 @@ private:
                 "The SDK rejected the write: " + sdkErrorText(sdkResult) + " (" + std::to_string(sdkResult) + ").",
                 playground::DeviceErrorKind::Failed);
         }
-        (void)name;
         trackMcfModified();
     }
 
@@ -1019,8 +1027,7 @@ private:
         }
         const std::string mode = trimmedCopy(declaration.accessMode);
         const bool readableMode = mode.empty() || mode == "RW" || mode == "RO";
-        const bool writableMode = (mode.empty() || mode == "RW" || mode == "WO")
-            && !(m_grabber != nullptr && m_grabber->isGrabbing());
+        const bool writableMode = mode.empty() || mode == "RW" || mode == "WO";
         state.readable = gates.available && readableMode && !isCommand;
         state.writable = gates.available && writableMode && !gates.locked;
         const bool usable = gates.available && (state.readable || state.writable || (isCommand && writableMode && !gates.locked));
@@ -1224,8 +1231,11 @@ private:
                 }
                 call.progress(0, 1, "Loading applet '" + applet + "'.");
                 if (!m_grabber->loadApplet(applet, boardName()))
-                    throw playground::DeviceError(errorText("Failed to load the applet."),
-                                                  playground::DeviceErrorKind::Failed);
+                {
+                    const std::string message = errorText("Failed to load the applet.");
+                    declare();
+                    throw playground::DeviceError(message, playground::DeviceErrorKind::Failed);
+                }
                 call.progress(1, 1, "Loading applet '" + applet + "'.");
                 afterAppletReplaced();
                 fillState(call);
@@ -1260,8 +1270,11 @@ private:
                     throw playground::DeviceError(reason, playground::DeviceErrorKind::InvalidValue);
                 call.progress(0, 1, "Loading applet '" + appletFile + "'.");
                 if (!m_grabber->loadApplet(sdkPath, boardName()))
-                    throw playground::DeviceError(errorText("Failed to load the applet from '" + appletFile + "'."),
-                                                  playground::DeviceErrorKind::Failed);
+                {
+                    const std::string message = errorText("Failed to load the applet from '" + appletFile + "'.");
+                    declare();
+                    throw playground::DeviceError(message, playground::DeviceErrorKind::Failed);
+                }
                 call.progress(1, 1, "Loading applet '" + appletFile + "'.");
                 afterAppletReplaced();
                 fillState(call);
@@ -1336,17 +1349,10 @@ private:
                     const std::string message = discovery.message.empty()
                         ? "CXP camera discovery failed."
                         : discovery.message + " (" + std::to_string(discovery.sdkResult) + ").";
+                    refreshCameraDeclarations();
                     throw playground::DeviceError(message, playground::DeviceErrorKind::Unavailable);
                 }
-                for (const std::string& scope : m_cameraScopes) removeParameters(scope);
-                m_declaredScopes.erase(std::remove_if(m_declaredScopes.begin(), m_declaredScopes.end(),
-                                                      [this](const std::string& scope) {
-                                                          return std::find(m_cameraScopes.begin(), m_cameraScopes.end(),
-                                                                         scope) != m_cameraScopes.end();
-                                                      }),
-                                       m_declaredScopes.end());
-                m_cameraDeclarations.clear();
-                declareCameraParameters();
+                refreshCameraDeclarations();
                 fillCameras(call);
             });
         }
@@ -1406,7 +1412,8 @@ private:
         const std::string previousConfiguration = m_grabber->configurationPath();
         if (!m_grabber->loadAppletConfiguration(applet, configuration, boardName()))
         {
-            // Publish the actual backend state after a failed load: a clean rollback kept the
+            const std::string message = errorText("Failed to apply the configuration.");
+            // Declare the actual backend state after a failed load: a clean rollback kept the
             // previous configuration, a changed path is an uncertain baseline.
             if (isOpened())
             {
@@ -1417,9 +1424,8 @@ private:
             {
                 m_mcfTracking = ConfigurationTracking::Clean;
             }
-            refreshStatus();
-            throw playground::DeviceError(errorText("Failed to apply the configuration."),
-                                          playground::DeviceErrorKind::Failed);
+            declare();
+            throw playground::DeviceError(message, playground::DeviceErrorKind::Failed);
         }
         call.progress(1, 1, "Applying configuration '" + configurationText + "'.");
         afterAppletReplaced();
@@ -1599,8 +1605,6 @@ protected:
             std::lock_guard<std::mutex> lock(m_mutex);
             m_boards = boards;
         }
-        if (boards.empty()) searchProblem("No frame grabber board was detected.");
-
         std::vector<playground::DeviceInfo> devices;
         devices.reserve(boards.size());
         for (const auto& board : boards)
@@ -1623,33 +1627,21 @@ protected:
 
     std::unique_ptr<playground::Device> createDevice(const playground::DeviceInfo& info) override
     {
-        FramegrabberSystem::BoardInfo board;
+        std::lock_guard<std::mutex> lock(m_mutex);
+        for (const auto& candidate : m_boards)
         {
-            std::lock_guard<std::mutex> lock(m_mutex);
-            for (const auto& candidate : m_boards)
-            {
-                if (candidate.displayName() == info.id)
-                {
-                    board = candidate;
-                    break;
-                }
-            }
+            if (candidate.displayName() == info.id)
+                return std::make_unique<BoardDevice>(candidate);
         }
-        if (board.displayName().empty())
-        {
-            board.name = info.name.empty() ? info.id : info.name;
-            for (const auto& [label, value] : info.details)
-            {
-                if (label == "Serial number") board.serial = value;
-                else if (label == "Firmware") board.firmware = value;
-            }
-        }
-        return std::make_unique<BoardDevice>(std::move(board));
+        throw playground::DeviceError("The device '" + info.id + "' was not found in the last search.",
+                                      playground::DeviceErrorKind::NotFound);
     }
 
 private:
     std::mutex m_mutex;
     std::vector<FramegrabberSystem::BoardInfo> m_boards;
 };
+
+} // namespace
 
 PLAYGROUND_DEVICE_PLUGIN(FramegrabberPlugin)

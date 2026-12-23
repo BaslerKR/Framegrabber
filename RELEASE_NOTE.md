@@ -1,12 +1,10 @@
 ## Unreleased
 
-- Port the Playground device plugin to the Plugin SDK v1: one device per board against `<Playground/DevicePlugin.h>`, built by one `playground_add_device_plugin()` call. The SDK owns the device thread, Single, parameter paging and busy refusal. A board without a bootable applet opens with no sources so an applet can be loaded; applet and MCF loads re-declare sources, parameters, actions and status. The standard panel replaces the package QML (Configuration card from status lines and actions; per-DMA counters stay in the state action). Capture facts move into the GraphicsFrame (frame id, device timestamp ticks and frequency, image tag and capture sequence attributes). The `framegrabber.boards` and `framegrabber.applets-refresh` actions are dropped: boards come from search and the applet catalog enumerates on open. The core reports a DMA worker that ends capture by itself through `registerCaptureEndedCallback`.
+- Rework the Playground plugin on the Plugin SDK v1. Boards are found by search and opened directly; a board without a bootable applet still opens so one can be loaded. Applet and MCF loading, saving and camera discovery are device actions, and the panel shows the loaded applet and configuration state. Live and Single capture work with parameters during capture, and each frame carries its device frame number, timestamp, image tag and sequence. The `boards` and `applets-refresh` actions are gone: boards come from search and applets are listed on open.
 
 - Report explicitly unavailable or unimplemented camera features without reading or displaying a value. A failed access-state check still allows best-effort observation and reports a distinct write error.
 
-
 - Bound every generation-keyed parameter cache (observations, published descriptors, camera feature XML, per-connection inventory revisions and scope-order baselines) to the live connection generation independently of notification subscriptions: a reconnect, applet or configuration replacement retires the obsolete generation's observations, camera XML and inventory revisions, a disconnect clears the caches, and same-generation descriptor and inventory revisions plus query fences are unchanged.
-
 
 - Deliver the frame payload and producer sequence through DeviceFrame in the device adapter. Retain an active frame callback until it returns when the consumer is cleared or replaced.
 
@@ -20,14 +18,11 @@
 
 - Confirm every `Fg_loadConfig` apply (same-applet, init fallback, rollback reinstall) by requiring `FG_OK` plus a clean NULL last-error channel sampled immediately before and after the call, so a split result that the SDK records as a fault (SDK 5.11.10 `FG_INVALID_CONFIGFILE`) fails instead of establishing the configuration association, and a non-zero value already present before the call is reported separately as unconfirmed; an unverified rollback reopens the previous applet without assigning its configuration. The hardware smoke MCF branch now asserts a differing saved value with a verified pre-load reset, direct-write restoration, and distinct exit codes for false-success mismatch, unconfirmed load refusal, readback failure and restore failure.
 
-
-
 - Stop rejecting DMA frames for validation reasons: a short, partial-row, oversized, padded, unreadable-length, odd-width or unknown-format transfer is fitted into a valid GraphicsEngine image (nearest format by bit depth, otherwise raw bytes as Mono8; zero-filled where bytes are missing; rows copied into a valid stride) and published, with each fit counted in a fixed-capacity per-frame anomaly record, `ChannelStatistics::anomalies` and rate-limited logging. Only a transfer with zero bytes is dropped. A Single now ends at once with the refusal reason when its frame is dropped for ClassRefused, Capacity or ClassNotPrepared instead of waiting for its 30 s deadline.
 
 - Drop a frame refused by the frame context (ClassRefused or Capacity) without latching a refusal so the run continues and the next frame asks again, and report an image extent overflow as a per-frame invalid drop instead of Capacity.
 
 - Migrate managed DMA capture to a synchronous admitted frame transaction with overwrite verification and cancellation before publication.
-
 
 - Migrate the Playground adapter, stream, controller, and tests to the immutable `GraphicsFrame` handle and `GraphicsFrameBuilder`, borrowing core buffer leases with `GraphicsBorrow::Immutable` without adding copies and routing borrow/publish failures through the existing image-rejection sink.
 

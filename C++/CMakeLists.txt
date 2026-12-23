@@ -256,7 +256,7 @@ if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.25)
 endif()
 
 # Keep contract assertions active in Release validation.
-foreach(module_test IN ITEMS framegrabber_graphics_image_adapter_test)
+foreach(module_test IN ITEMS framegrabber_graphics_image_adapter_test framegrabber_camera_xml_test)
     if(TARGET ${module_test})
         target_compile_options(${module_test} PRIVATE
             $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG>
