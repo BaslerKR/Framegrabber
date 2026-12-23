@@ -10,9 +10,12 @@ option(FRAMEGRABBER_BUILD_HARDWARE_TESTS
     "Build the opt-in FrameGrabberTest hardware smoke test."
     OFF)
 
-if(PROJECT_NAME STREQUAL "Framegrabber" AND PROJECT_IS_TOP_LEVEL AND
-   FRAMEGRABBER_BUILD_PLAYGROUND_PLUGIN)
-    find_package(PlaygroundPluginSDK CONFIG REQUIRED)
+# The plugin builds against an installed Plugin SDK only; this repository
+# needs no Playground checkout, as top-level project or as a subproject.
+if(FRAMEGRABBER_BUILD_PLAYGROUND_PLUGIN)
+    if(NOT COMMAND playground_add_device_plugin)
+        find_package(PlaygroundPluginSDK CONFIG REQUIRED)
+    endif()
     set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 endif()
 
@@ -219,6 +222,34 @@ if(FRAMEGRABBER_BUILD_HARDWARE_TESTS)
 endif()
 
 message(STATUS "[Framegrabber] Basler Frame Grabber SDK root: ${BASLER_FG_SDK_DIR}")
+
+# Tests run standalone (ctest, offscreen, no hardware): the vendor runtime
+# that core-linked tests import is found through BASLER_FG_SDK_DIR, not an
+# ambient PATH.
+if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.25)
+    foreach(framegrabber_test IN ITEMS
+            framegrabber_producer_runtime_counters_test
+            framegrabber_camera_geometry_sync_test
+            framegrabber_owned_buffer_pool_test
+            framegrabber_resource_claim_test
+            framegrabber_callback_reentry_test
+            framegrabber_image_layout_test
+            framegrabber_config_load_test
+            framegrabber_graphics_image_adapter_test
+            framegrabber_camera_xml_test
+            FramegrabberHardwareSmokeTest)
+        if(TEST ${framegrabber_test})
+            set(framegrabber_test_env "QT_QPA_PLATFORM=set:offscreen")
+            if(WIN32 AND BASLER_FG_SDK_DIR)
+                string(APPEND framegrabber_test_env
+                    ";PATH=path_list_prepend:${BASLER_FG_SDK_DIR}/bin"
+                    ";BASLER_FG_SDK_DIR=set:${BASLER_FG_SDK_DIR}")
+            endif()
+            set_tests_properties(${framegrabber_test} PROPERTIES
+                ENVIRONMENT_MODIFICATION "${framegrabber_test_env}")
+        endif()
+    endforeach()
+endif()
 
 # Keep contract assertions active in Release validation.
 foreach(module_test IN ITEMS framegrabber_graphics_image_adapter_test)

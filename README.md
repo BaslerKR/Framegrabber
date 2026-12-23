@@ -179,7 +179,10 @@ cmake --build build/plugin --config Release --target FramegrabberPluginPackageSt
 ```
 
 Supply the existing vendor SDK options when it is not in the documented default
-location. The generated package is `build/plugin/packages/Release/plugins/<id>/current`
+location. This repository alone, plus the installed Plugin SDK, the Qt version
+recorded in the SDK identity and the vendor SDK, is enough to configure, build,
+stage and run the hardware-free tests (`ctest` with `QT_QPA_PLATFORM=offscreen`);
+no Playground checkout is involved. The generated package is `build/plugin/packages/Release/plugins/<id>/current`
 on multi-configuration generators and retains the module-owned runtime layout.
 It includes the manifest, icon and SDK identity. Staging reconciles only this
 generated package. Use a fresh build directory or explicitly update
