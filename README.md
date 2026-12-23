@@ -9,14 +9,14 @@ Framegrabber is a C++17 acquisition library for Basler frame grabber boards. It 
 - Load and save MCF configuration files.
 - Start every configured DMA channel and identify each image by `dmaIndex`.
 - Expose applet features and supported camera features through typed APIs.
-- Build an optional external GraphicsFrame adapter and a widget-free Playground device plugin.
+- Build a widget-free Playground device plugin against the Plugin SDK v1.
 
 ## Requirements
 
 - CMake 3.16 or newer and a C++17 compiler.
 - A Basler Frame Grabber SDK installation containing the FgLib5, ClSerSis, SisoIoLib, SisoPlatform, and SisoGenicamLib CMake packages.
 - `BASLER_FG_SDK_DIR` when the SDK is not installed in a searched default location.
-- Qt Core, Concurrent and Xml when `FRAMEGRABBER_BUILD_PLAYGROUND_PLUGIN=ON`. The plugin package links no Qt Widgets, `Playground::UI` (DesignSystem) library or OpenGL.
+- An installed Plugin SDK when `FRAMEGRABBER_BUILD_PLAYGROUND_PLUGIN=ON`. Qt is needed only to build the SDK runtime part of the plugin; plugin code and CMake never mention Qt. The plugin package links no Qt Widgets, `Playground::UI` (DesignSystem) library or OpenGL.
 
 Operating-system and board support are defined by the installed SDK and driver. Do not infer hardware support from compilation alone.
 
@@ -29,79 +29,76 @@ add_subdirectory(path/to/Framegrabber/C++ Framegrabber-build)
 target_link_libraries(consumer PRIVATE Framegrabber::Framegrabber)
 ```
 
-The module ships no Qt widget target. Enable `FRAMEGRABBER_BUILD_PLAYGROUND_PLUGIN` to build the widget-free device plugin; the host's common device panel is its only session UI. The package ships contract-2 full-panel QML (`Utility/PlaygroundAdapter/Package/Payload/ui/DevicePanel.qml`) composed from the Host `Playground.DevicePanel` Hierarchical panel over the `devicePanel` bridge. The package reads applet and MCF state from the module's `observations` entries exposed by the bridge. If the package panel cannot be shown, current Playground displays a Host diagnostic surface without device controls; the module supplies no native fallback.
+The module ships no Qt widget target. Enable `FRAMEGRABBER_BUILD_PLAYGROUND_PLUGIN` to build the widget-free device plugin; the host's standard device panel is its only session UI. The plugin declares the Configuration card (Applet and MCF lines with their action buttons) and per-DMA statistics lines as status; the host draws the panel from those lines and the declared actions alone.
 
-The optional Playground adapter is disabled by default. Enable `FRAMEGRABBER_BUILD_PLAYGROUND_ADAPTER` only when the neutral GraphicsEngine contract target is available. Consumers that want owned frames include `Utility/PlaygroundAdapter/FramegrabberGraphicsFrameStream.h` and link `Framegrabber::PlaygroundAdapter`; pixel-format conversion stays in `FramegrabberGraphicsFrameAdapter`. The stream publishes one single-image GraphicsFrame for each accepted DMA image, using the DMA index as the source index. It does not assemble frames across DMA channels; the consumer owns multi-source presentation. The source controller's frame delivery snapshots an immutable atomically replaced `FrameConsumer` slot at the delivery point, so clearing or replacing the consumer does not destroy captures retained by an invocation already in flight; only installation allocates.
-
-The optional image rejection sink reports the first failed rule and numeric layout of a DMA image the adapter could not publish. Device data is never rejected for a validation reason: the adapter fits it into a GraphicsEngine image and publishes it, and the only images that fail are a transfer with zero bytes, a frame storage refusal, or a copy that lost the overwrite check. Single reports each such image. Live reports the first and every hundredth occurrence per DMA source and reason in an acquisition.
+The plugin-side adapter (`FramegrabberGraphicsAdapter`, built only with the plugin) fits each DMA image into a GraphicsFrame in host memory and performs the single DMA-to-frame copy with its overwrite check. The plugin delivers one GraphicsFrame per accepted DMA image, using the DMA index as the source index. It does not assemble frames across DMA channels; the consumer owns multi-source presentation. Device data is never rejected for a validation reason: the adapter fits it into a GraphicsEngine image and publishes it, and the only images that fail are a transfer that cannot be fitted at all, a frame storage refusal, or a copy that lost the overwrite check. Unusable images are reported as failed frames of their DMA source; refused storage is counted as dropped by the SDK and ends a waiting Single with the refusal reason.
 
 Every fit is recorded in a fixed-capacity per-frame anomaly record (`FramegrabberFrameAnomalies.h`, eight entries plus per-reason overflow counts, no allocation per frame) carried by the capture copy gate, counted per DMA in `ChannelStatistics::anomalies`, and logged for the first and every hundredth occurrence of each reason. The fits are: an unreadable or oversized `FG_TRANSFER_LEN` (the declared frame is assumed present, or only the DMA buffer is read), a short transfer, a partial row or a row below one pixel (planned at the declared geometry, bytes that exist copied, the rest zero-filled), padded or narrower rows (the delivered width is published), a pixel format without a GraphicsEngine layout (mapped to the nearest format by bit depth, otherwise the raw bytes as Mono8), a source stride below the format row size (rows copied into a wider stride), an odd YCbCr 4:2:2 width (last column trimmed) and an unusable geometry (raw bytes as Mono8 rows). A format with no known bit depth sizes the DMA buffers as one byte per pixel. A broken-looking image is intentional: the user judges it.
 
-The optional Playground device plugin is a separate MODULE. Enable `FRAMEGRABBER_BUILD_PLAYGROUND_PLUGIN` only when `Playground::DeviceRuntimeContract` and the adapter are available. The plugin creates no dock or session widget and links only the runtime contract, the adapter and Qt Core/Concurrent/Xml; no Qt Widgets, `Playground::UI` (DesignSystem) library or OpenGL. Package identity lives in `Utility/PlaygroundAdapter/Package/Package.cmake` as quoted `set(PLAYGROUND_PLUGIN_* ...)` assignments; the MODULE must set `PLAYGROUND_PLUGIN_PACKAGE` and include `DeviceRuntime/Contract/DeviceRuntime.h`. The host emits `plugin.json` from that identity plus `DeviceRuntime.h`.
+The Playground device plugin is a separate MODULE built by one `playground_add_device_plugin()` call against the installed Plugin SDK. The plugin source includes only `<Playground/DevicePlugin.h>` and the module's own headers. Package identity (id `framegrabber`, name `Frame Grabber`, version from the project) is declared in that call; the staged vendor runtime (`runtime/bin`, `runtime/lib`, `runtime/dll`) is the curated payload of `Utility/PlaygroundAdapter/Package/RuntimeStaging.cmake`. Before the vendor SDK is first used, the plugin points `BASLER_FG_SDK_DIR` at its own staged `runtime` directory, `BASLER_FGSDK_LOGGING_CONFIG` at the staged logging properties, and prepends `runtime/bin`, `runtime/bin/plugins` and `runtime/lib` to the library search path.
 
 ### Playground session contract
 
-- **Connection model.** One exclusive board connection owns the DMA-channel
-  sources (`DeviceConnectionModel::Hierarchical`). `device.targets` copies the
-  cached boards as Interfaces, and `device.connect` runs the module's opening
-  action: re-enumerate the catalog, then load the applet the SDK reports as
-  active, else the power-up applet. The connected state carries the stable
-  `dma.<index>` source ids. Board discovery remains a session-creation step, and
-  Live stays on `source.start`/`source.stop`.
-- **Declared actions.** `framegrabber.applets-refresh`, `framegrabber.applet-load`, `framegrabber.applet-load-file`, `framegrabber.configuration-load`, `framegrabber.configuration-save` and `framegrabber.cameras-refresh` publish semantic action and icon ids from the shared DesignSystem icon set. Applet load declares an enum prompt over the installed catalog; duplicated applet names fall back to their exact catalog paths so every option loads. A missing or non-catalog applet returns the typed `argument_required` prompt without effects. `framegrabber.applet-load-file` declares a Host-provided `file-open` input with applet name filters; the Host dialog supplies the path and the module validates it before `Fg_Init`. Both `file-open` actions (`applet-load-file` and `configuration-load`) are panel-only: MCP, scripts and `tools.invoke` refuse a path with an explicit reason, while the catalog route remains callable. Configuration load offers only installed applets when the MCF reference is outside the catalog; configuration save declares a file-save prompt. Load actions report bounded progress and answer cancellation with an explicit unsupported reason because `Fg_Init`/`Fg_InitConfig` cannot be cancelled.
+- **Devices.** Search reports one device per board (stable id from the board
+  name and serial, details for serial, firmware, driver and hardware) with
+  `frameGrabberKey(serial)` as its exclusive key. Opening a board enumerates
+  its applets and loads the active, else the power-up, applet. A board without
+  a bootable applet still opens with no sources, so an applet can be loaded;
+  Live and Single then report unavailable.
+- **Sources.** One source per DMA channel (`dma.<index>`, named `DMA <index>`),
+  re-declared whenever an applet or configuration load replaces the setup.
+  Single captures one frame per DMA; parameters and commands work during Live
+  and Single.
+- **Capture ending by itself.** When a DMA worker ends acquisition on its own
+  (the driver ends the transfer, acquisition cannot start, or camera startup
+  fails after start returned), the core reports it through
+  `registerCaptureEndedCallback` and the plugin ends the capture with that
+  reason. A single unusable DMA frame is a failed frame of its source instead;
+  a copy whose buffer was overwritten is dropped and counted.
+- **Declared actions.** `framegrabber.applet-load`, `framegrabber.applet-load-file`,
+  `framegrabber.configuration-load`, `framegrabber.configuration-save` and
+  `framegrabber.cameras-refresh` change the device and publish the panel icons
+  they always had; `framegrabber.state`, `framegrabber.applets` and
+  `framegrabber.cameras` only observe. Applet load declares a choice prompt over
+  the installed catalog; duplicated applet names fall back to their exact catalog
+  paths so every option loads. `framegrabber.applet-load-file` and
+  `framegrabber.configuration-load` choose their file with an open-file editor
+  that only a person can answer; configuration save uses a save-file editor.
+  Configuration load offers only installed applets when the MCF reference is
+  outside the catalog (the user is asked to choose one mid-action). Load actions
+  report bounded progress and are not cancellable, because `Fg_Init` and
+  `Fg_InitConfig` cannot be cancelled. Loading an applet or an MCF re-declares
+  sources, parameters, actions and status afterwards.
 - **Parameter scopes.** `Applet:<dma>` exposes the applet access names and
-  `Camera:<transport>:<dma>` exposes CoaXPress GenICam features. Descriptors
-  carry category paths, display text, units, visibility, representation,
-  numeric limits, enum entries and exact revisions. Camera writability is the
-  access mode observed now, gated by the current acquisition state plus the
-  device's `pIsLocked`/`pIsAvailable` gates, and re-observed after every
-  transition. `requestParameterChanges` delivers an
-  initial snapshot, revision-stamped deltas after writes/executes and
-  acquisition transitions measured against the last published inventory, and
-  one resync snapshot when the bounded queue overflows; release waits for
-  in-flight delivery. Observation runs on a module thread with its own pass
-  serialization, waits for accepted control work to settle without holding the
-  shared gate, and caches camera feature XML only while its content is
-  unchanged so a refresh or camera reconnect replaces the tree. Every
-  generation-keyed cache (observations, published descriptors, camera XML,
-  inventory revisions and scope baselines) is bounded to the live connection
-  independently of any notification subscription: a reconnect, applet or
-  configuration replacement retires the obsolete generation and a disconnect
-  clears the caches, while same-generation descriptor and inventory revisions
-  are preserved.
-- **Scoped query.** `FramegrabberSourceController` implements the optional
-  read-only `IDeviceParameterQuery/1.0` capability on the same control gate and
-  worker path as scalar parameter requests. A query resolves only the requested
-  live `connectionId` and exact case-sensitive `Applet:<dma>` or
-  `Camera:<transport>:<dma>` scope, with an optional exact case-sensitive name
-  (no wildcard, alias or child-scope expansion). It observes the requested scope
-  through the same native applet/camera observation and cached descriptor state,
-  preserves owner order, access, errors, limits and units, and returns at most
-  128 copied descriptors per page with a continuation bound to the exact
-  filter, nonzero connection inventory revision and next offset. The inventory
-  revision advances only when the connection generation changes or the ordered
-  exact targets change — when an observed descriptor appears or disappears,
-  when a scope's owner order changes (even for unchanged descriptors), when the
-  deterministic cross-scope order or live scope set changes, or when the
-  applet/camera tree or configuration is replaced; a value or other
-  descriptor-field change advances only that descriptor's revision and keeps a
-  continuation valid, and each page still copies a fresh observation. Stale
-  continuations are refused instead of splicing snapshots. Scope-order
-  baselines are bounded to live scopes and obsolete baselines are retired
-  without retaining arbitrary missing scopes. Generation-keyed query state
-  follows the same live-generation bound as the parameter scopes above, with
-  or without a notification subscription. Revision allocation is centralized
-  and never wraps or reuses a value: query exhaustion fails closed as
-  `BackendFailure` across repeated requests and after reconnect while ordinary
-  connection admission is unchanged. Queries do not change selectors, acquisition
-  or device state, do not call the full-inventory operation, and expose no batch,
-  event or structured-value capability.
+  `Camera:<transport>:<dma>` exposes CoaXPress GenICam features, with category
+  paths, display text, units, visibility levels, numeric limits and enum
+  entries. Camera writability is the access mode observed now, gated by the
+  current acquisition state plus the device's `pIsImplemented`, `pIsLocked` and
+  `pIsAvailable` gates as declared in its feature XML. The camera feature tree
+  is parsed from the XML the SDK returns and re-read when cameras are
+  rediscovered. Applet writes go through the parameter's SDK type prototype and
+  enumerations are written by entry name; a successful applet write or command
+  marks a loaded MCF as modified (unknown when its baseline cannot be confirmed).
+- **Panel.** The standard panel shows the Configuration card: the Applet line
+  (loaded applet name, else the file name of its path, else "Not loaded") with
+  the applet-load buttons, and the MCF line (file name of the loaded
+  configuration, "Modified" while applet parameters differ from it, "Unknown"
+  when that cannot be confirmed, "Not loaded" without one) with the
+  configuration buttons. A DMA statistics card shows delivered, skipped,
+  overwritten, rejected and anomaly counts per DMA. Camera rediscovery stays in
+  the declared-actions row.
 
 ### Capture metadata
 
-The Playground adapter publishes one owned `GraphicsFrame` inside a `DeviceFrame` per accepted DMA image. The `DeviceFrame` carries an immutable checked `DeviceFrameMetadata` block and its matching immutable `DeviceFrameFieldDictionary` alongside the unchanged `frameSeq` and separate `sourceIndex` callback argument. `FramegrabberSourceController` implements `IDeviceFrameFieldDictionary/1.0` and provides the revision-2 dictionary scoped to package id `framegrabber`.
-
-The dictionary fixes the standard `capture.frameId` and `capture.timestampTicks` fields plus the package-scoped vendor fields `framegrabber.imageTag`, `framegrabber.timestampFrequency` and `framegrabber.captureSequence`. Each DMA frame samples its facts from the same transfer before the callback: `FG_IMAGE_NUMBER` becomes `capture.frameId` when the SDK returns a non-negative value, `FG_TIMESTAMP_LONG` becomes `capture.timestampTicks` in ticks of `FG_TIMESTAMP_LONG_FREQUENCY` (reported as `framegrabber.timestampFrequency` in Hz), and `FG_IMAGE_TAG` becomes `framegrabber.imageTag`. `framegrabber.captureSequence` and `frameSeq` keep the existing per-capture sequence assigned by the acquisition worker; `sourceIndex` remains the same-transfer DMA index argument. Missing or failed SDK facts are omitted per field and valid zero values are retained. Trigger and encoder applet parameters are not per-transfer image facts and are not published. If the checked metadata build fails, the frame is dropped and logged rather than delivered with mismatched metadata. Metadata and dictionary remain owned after the source buffer, controller and session are gone.
+Each accepted DMA image becomes one `GraphicsFrame` whose image carries the
+same-transfer capture facts: `FG_IMAGE_NUMBER` as the frame id,
+`FG_TIMESTAMP_LONG` as the capture time ticks in the device clock at
+`FG_TIMESTAMP_LONG_FREQUENCY` Hz, and the adapter's per-capture sequence as the
+frame index and the `framegrabber.captureSequence` frame attribute.
+`FG_IMAGE_TAG` is the `framegrabber.imageTag` frame attribute. Missing or
+failed SDK facts stay absent and valid zero values are retained; trigger and
+encoder applet parameters are not per-transfer image facts and are not
+published.
 
 ## Acquisition Contract
 
@@ -121,7 +118,7 @@ const auto callbackId = board->registerGrabCallback(
     });
 ```
 
-`FramegrabberSystem::setResourceClaimCallback()` is optional. A standalone consumer that does not need process-wide exclusivity omits it and opens boards without a claim. A consumer that requires an exclusive board claim installs a callback before `addFramegrabber()`; the core calls it with the board serial immediately before `Fg_Init`/`Fg_InitConfig`, holds the returned handle until the public close completes, and refuses the open when the callback returns no handle. The Playground plugin always installs the host claim and rejects a missing host service at the plugin boundary.
+`FramegrabberSystem::setResourceClaimCallback()` is optional. A standalone consumer that does not need process-wide exclusivity omits it and opens boards without a claim. A consumer that requires an exclusive board claim installs a callback before `addFramegrabber()`; the core calls it with the board serial immediately before `Fg_Init`/`Fg_InitConfig`, holds the returned handle until the public close completes, and refuses the open when the callback returns no handle. The Playground plugin installs no claim callback: the host owns board exclusivity through the device's `frameGrabberKey(serial)`.
 
 Each accepted SDK frame is copied once into a leased pool buffer because DMA memory is owned and reused by the SDK. The pool is coordinated with a mutex; it is not lock-free. Copying an `Image` retains its `shared_ptr` storage and can keep a pool slot occupied, so bound retention in consumers. `OwnedBufferPool::acquire()` never waits: when every pool buffer is retained by a consumer the worker drops that frame before the copy and counts it as `poolExhausted`; the acquisition worker never waits for a consumer.
 
@@ -136,7 +133,7 @@ Acquisition uses `Fg_AcquireEx(..., ACQ_STANDARD, ...)` with `setDMABufferCount(
 
 Stopping follows the SDK order: the CXP camera stream (`Sgc_stopAcquisition`) stops first, then the DMA (`Fg_stopAcquireEx`). After that the buffers are freed (`Fg_FreeMemEx`).
 
-Callbacks run on acquisition workers. Keep them bounded, do not access GUI objects directly, and stop acquisition and join workers before closing the board or destroying callbacks. `GrabbingStatus(false)` is published once per run: a requested stop publishes it on the requesting thread before workers finish and before final statistics are recorded; natural completion publishes it on the last acquisition worker after that run's statistics are recorded. If no channel starts, `grab()` publishes it on the caller thread. A callback may call `stop()` or `requestStop()`, but those calls only request acquisition stop and do not join the worker; `isGrabbing()==false` therefore does not prove that callback execution has finished. Applet/configuration/camera lifecycle changes and a new `grab()` from a callback are refused with an explicit reason. Calling `close()` from a callback only requests acquisition stop and records that the board was not closed; close the board from an owning thread after workers finish. `tryBeginControl()` and `endControl()` return false and set `lastError()` when called from a callback, and a callback cannot release another operation's control gate. A node-update callback may write the same value, but the nested node notification is suppressed. A callback return is not an admission signal: the worker already moved on to the newest frame and never waits for downstream processing.
+Callbacks run on acquisition workers. Keep them bounded, do not access GUI objects directly, and stop acquisition and join workers before closing the board or destroying callbacks. `registerCaptureEndedCallback` reports a DMA worker that ends acquisition by itself — the driver ends the transfer, acquisition cannot start on the worker, or camera startup fails after `grab()` returned — with the DMA index and reason; a requested stop and reaching the `grab(frames)` limit are not reported. `GrabbingStatus(false)` is published once per run: a requested stop publishes it on the requesting thread before workers finish and before final statistics are recorded; natural completion publishes it on the last acquisition worker after that run's statistics are recorded. If no channel starts, `grab()` publishes it on the caller thread. A callback may call `stop()` or `requestStop()`, but those calls only request acquisition stop and do not join the worker; `isGrabbing()==false` therefore does not prove that callback execution has finished. Applet/configuration/camera lifecycle changes and a new `grab()` from a callback are refused with an explicit reason. Calling `close()` from a callback only requests acquisition stop and records that the board was not closed; close the board from an owning thread after workers finish. `tryBeginControl()` and `endControl()` return false and set `lastError()` when called from a callback, and a callback cannot release another operation's control gate. A node-update callback may write the same value, but the nested node notification is suppressed. A callback return is not an admission signal: the worker already moved on to the newest frame and never waits for downstream processing.
 
 ## Applet and Configuration Contract
 
@@ -189,14 +186,8 @@ generated package. Use a fresh build directory or explicitly update
 `PlaygroundPluginSDK_DIR` when selecting another SDK. This Release software
 gate does not establish physical-device, Debug or cross-platform acceptance.
 
-The adapter tests include the hardware-free `FramegrabberControllerTests`. The
-opt-in loopback target runs the Playground `DeviceParameterLoopback` codec
-against the controller and requires a Playground checkout:
-
-```sh
-cmake -S C++ -B build/loopback -DCMAKE_PREFIX_PATH="<PluginSDK>;<Qt-prefix>" -DCMAKE_CONFIGURATION_TYPES=Release -DCMAKE_BUILD_TYPE=Release -DFRAMEGRABBER_BUILD_PLAYGROUND_PLUGIN=ON -DFRAMEGRABBER_BUILD_TESTS=ON -DFRAMEGRABBER_BUILD_PLAYGROUND_LOOPBACK_TESTS=ON -DFRAMEGRABBER_PLAYGROUND_SOURCE_DIR=<Playground-root>
-cmake --build build/loopback --config Release --target FramegrabberParameterLoopbackTests
-```
+The hardware-free tests cover the core contracts, the DMA image fitting and
+frame building of the plugin adapter, and the camera feature XML declarations.
 
 Set `CMAKE_BUILD_TYPE=Release` for a single-configuration generator.
 
@@ -212,53 +203,44 @@ The test does not establish CXP camera, multi-DMA or sustained-throughput accept
 
 ## Declared device and parameter contracts
 
-`FramegrabberSourceController` implements `IDeviceConnectionControl/1.0`, `IToolProvider/2.0` and `IDeviceParameterControl/1.0` over the same `Framegrabber` authority; the host's common device panel is the session UI.
+The plugin implements the Plugin SDK v1 device contract (`<Playground/DevicePlugin.h>`):
+search, one device per board, Live and Single capture, parameters and commands
+during capture, actions and status lines. The host's standard device panel is
+the session UI.
 
-Playground declares the standard `device.*` lifecycle tools from `IDeviceConnectionControl`:
+The module declares its own actions. Observe actions complete synchronously:
 
-| Tool | Framegrabber behavior |
+| Action | Result |
 | --- | --- |
-| `device.connection` | Canonical state; `targetId` is the loaded board and `displayName` names board and applet |
-| `device.disconnect` | Stops acquisition and releases the board (`Fg_FreeGrabber`) |
-| `device.single` | Waits up to 30 s for one frame on every DMA; a frame dropped for a storage refusal (class refused, capacity, class not prepared) ends it at once with the refusal reason |
-| `device.targets` | Lists the cached boards as connection targets |
-| `device.discover` | Unavailable: board discovery runs when the session is created |
-| `device.connect` | Loads the selected board's active, else power-up, applet as the opening action |
-| `device.live-start`, `device.live-stop` | Unavailable: Live uses the common `source.*` tools |
+| `framegrabber.state` | Board, applet name/path/version, configuration, DMA count, last SDK error (message and code), camera discovery and per-DMA counters as `statistics` rows |
+| `framegrabber.applets` | `applets` rows with path, name, file, version, description, DMA and camera counts, active/power-up/loaded flags and camera-control support |
+| `framegrabber.cameras` | `cameras` rows (DMA, vendor, model, serial, connected) plus the last CXP discovery |
 
-The module declares its own board and applet tools. Observe tools complete synchronously:
+Device-changing actions run on the device thread and are refused while another
+request holds the device; they never stop acquisition implicitly:
 
-| Tool | Result |
+| Action | Effect |
 | --- | --- |
-| `framegrabber.state` | Board, applet, configuration, DMA count, `connectionId`, last SDK error, camera discovery and per-DMA counters |
-| `framegrabber.boards` | Discovered boards |
-| `framegrabber.applets` | Catalog with active/power-up/loaded flags |
-| `framegrabber.cameras` | CXP cameras from the last discovery |
-
-Other tools, and the lifecycle disconnect and Single, run on one worker and hold the control gate:
-
-| Tool | Effect |
-| --- | --- |
-| `framegrabber.applets-refresh` | Re-enumerates applets and replaces the cached catalog; only while released (device) |
-| `framegrabber.applet-load` | Loads `{applet, connectionId?, board?}` (device); an omitted board uses the session's connected board |
-| `framegrabber.applet-load-file` | Loads `{appletFile, connectionId?, board?}` from a Host-chosen file (device, panel-only); the plugin validates the path before `Fg_Init` |
-| `framegrabber.configuration-load` | Loads `{configuration, applet?, connectionId?, board?}` (device, panel-only); the `file-open` path is chosen in the Host dialog and cannot be supplied through `tools.invoke` |
-| `framegrabber.configuration-save` | Writes `{connectionId, configuration}` to a host file (device) |
-| `framegrabber.cameras-refresh` | Restarts CXP discovery (device) |
+| `framegrabber.applet-load` | Loads `{applet}` from the installed catalog (`Fg_Init`) |
+| `framegrabber.applet-load-file` | Loads `{appletFile}` chosen with the open-file editor; the plugin validates existence and extension before `Fg_Init` |
+| `framegrabber.configuration-load` | Applies `{configuration, applet?}`; an MCF whose applet is not installed asks the user to choose an installed one |
+| `framegrabber.configuration-save` | Writes `{configuration}` chosen with the save-file editor (`Fg_saveConfig`) |
+| `framegrabber.cameras-refresh` | Restarts CXP discovery and re-declares the camera parameters |
 
 Admission rules:
 
-- Applet and configuration loads default the board to the session's connected board; a session without a connected board refuses them without effect.
-- Replacing a loaded applet requires its current `connectionId`.
-- Switching boards requires a release first.
-- Acquisition is never stopped implicitly.
-- A busy gate is reported as `busy`. A stale `connectionId` is reported as `conflict`.
+- Every action runs on its own board device; there is no board or connection argument.
+- Applet and configuration loads replace the loaded setup and re-declare
+  sources, parameters, actions and status.
+- Acquisition must be stopped before an applet or configuration load, an MCF
+  save or a camera rediscovery; the action is refused as busy otherwise.
+- Loads report bounded progress and are not cancellable, because `Fg_Init` and
+  `Fg_InitConfig` cannot be cancelled.
 
 Applet parameters use the scope `Applet:<dma>` and their SDK access names (for example `FG_WIDTH`). They have no selectors.
 
 - Values carry their exact types. Enumerations are written by entry name. Limits come from `PROP_ID_MIN`, `PROP_ID_MAX` and `PROP_ID_STEP`.
-- Revisions change only when an observation changes.
-- Each write is revalidated against a fresh observation and reports the actual readback and effect.
 - Commands are executed from the parameter's declared SDK type, so write-only commands work.
+- A successful applet write or command marks a loaded MCF as modified.
 
 CXP camera features remain available through the C++ API and the `Camera:<transport>:<dma>` parameter scope. A CoaXPress applet loaded from a custom file initializes camera control when the SDK reports its tag; when no tag is available the board opens without CXP discovery and the module logs that limitation.
