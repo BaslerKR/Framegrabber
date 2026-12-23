@@ -1,5 +1,7 @@
 ## Unreleased
 
+- Report a failed hardware stop instead of looking like a normal stop: camera and DMA stop failures are collected per run and reported once by `stop()` after the cleanup, the plugin throws them from its stop (also after a Single that already delivered its frame), and DMA buffer memory that did not stop is kept and released before the next start. Already-stopped and disconnected-camera results stay unreported.
+
 - Rework the Playground plugin on the Plugin SDK v1. Boards are found by search and opened directly; a board without a bootable applet still opens so one can be loaded. Applet and MCF loading, saving and camera discovery are device actions, and the panel shows the loaded applet and configuration state. Live and Single capture work with parameters during capture, and each frame carries its device frame number, timestamp, image tag and sequence. The `boards` and `applets-refresh` actions are gone: boards come from search and applets are listed on open.
 
 - Report explicitly unavailable or unimplemented camera features without reading or displaying a value. A failed access-state check still allows best-effort observation and reports a distinct write error.

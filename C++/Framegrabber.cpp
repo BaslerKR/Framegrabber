@@ -1678,6 +1678,25 @@ bool Framegrabber::closeUnlocked(const bool notifyConnectionStatus)
         return false;
     }
 
+    {
+        std::vector<unsigned int> retainedDmas;
+        {
+            std::lock_guard<std::mutex> lock(_stateMutex);
+            retainedDmas.reserve(_retainedDmaMemories.size());
+            for (const auto& [dmaIndex, memory] : _retainedDmaMemories)
+            {
+                (void)memory;
+                retainedDmas.push_back(dmaIndex);
+            }
+        }
+        for (const unsigned int dmaIndex : retainedDmas)
+        {
+            // The board closes right after this; a failed release is logged
+            // by releaseRetainedDmaMemory and the handle becomes invalid.
+            (void)releaseRetainedDmaMemory(dmaIndex);
+        }
+    }
+
     bool wasOpened = false;
     {
         std::lock_guard<std::mutex> lock(_stateMutex);
@@ -1688,6 +1707,7 @@ bool Framegrabber::closeUnlocked(const bool notifyConnectionStatus)
         _loadedAppletName.clear();
         _loadedAppletVersion.clear();
         _channels.clear();
+        _retainedDmaMemories.clear();
         _cxpCameras.clear();
     }
 
@@ -1865,10 +1885,38 @@ void Framegrabber::grab(const std::size_t frames)
         return;
     }
 
+    // A new grab supersedes stop failures of the previous run that no stop()
+    // reported; failures collected by the cleanup below stay for the next stop().
+    _stopFailures.clear();
     requestStopChannels();
     if (!joinStoppedChannels())
     {
         return;
+    }
+
+    {
+        std::vector<unsigned int> retainedDmas;
+        {
+            std::lock_guard<std::mutex> lock(_stateMutex);
+            retainedDmas.reserve(_retainedDmaMemories.size());
+            for (const auto& [dmaIndex, memory] : _retainedDmaMemories)
+            {
+                (void)memory;
+                retainedDmas.push_back(dmaIndex);
+            }
+        }
+        bool retainedReleased = true;
+        for (const unsigned int dmaIndex : retainedDmas)
+        {
+            retainedReleased = releaseRetainedDmaMemory(dmaIndex) && retainedReleased;
+        }
+        if (!retainedReleased)
+        {
+            setLastError(FG_STILL_ACTIVE,
+                "DMA buffer memory from the previous run is still active and could not "
+                "be released; close and reopen the board, then start again.");
+            return;
+        }
     }
 
     {
@@ -2680,20 +2728,42 @@ void Framegrabber::finishChannel(DmaChannel& channel)
         }
     }
 
-    if (channel.cameraStarted.exchange(false, std::memory_order_acq_rel))
+    stopChannelHardware(channel, handle);
     {
-        stopCameraAcquisitionForChannel(channel.index);
-    }
-    {
-        std::lock_guard<std::mutex> resourceLock(channel.resourceMutex);
-        if (handle && channel.acquisitionStarted.exchange(false, std::memory_order_acq_rel))
+        dma_mem* retained = nullptr;
         {
-            Fg_stopAcquireEx(handle, static_cast<int>(channel.index), channel.memory, 0);
+            std::lock_guard<std::mutex> resourceLock(channel.resourceMutex);
+            if (handle && channel.memory)
+            {
+                if (_stopFailures.hasDmaFailure(channel.index))
+                {
+                    // The DMA may still write to this memory, and Fg_FreeMemEx
+                    // refuses while a transfer is active. Keep the handle for
+                    // the retry before the next start instead of freeing it.
+                    log("DMA(" + std::to_string(channel.index)
+                            + ") buffer memory is kept because the DMA stop failed; "
+                              "it is released before the next start.",
+                        true);
+                    retained = channel.memory;
+                }
+                else
+                {
+                    const int freeResult = Fg_FreeMemEx(handle, channel.memory);
+                    if (freeResult != FG_OK)
+                    {
+                        const std::string text =
+                            safeString(Fg_getErrorDescription(nullptr, freeResult));
+                        log("DMA(" + std::to_string(channel.index) + ") Fg_FreeMemEx failed: " + text, true);
+                        _stopFailures.add({channel.index, "Fg_FreeMemEx", text});
+                        retained = channel.memory;
+                    }
+                }
+                channel.memory = nullptr;
+            }
         }
-        if (handle && channel.memory)
+        if (retained)
         {
-            Fg_FreeMemEx(handle, channel.memory);
-            channel.memory = nullptr;
+            retainDmaMemory(channel.index, retained);
         }
     }
 
@@ -2767,20 +2837,125 @@ bool Framegrabber::startCameraAcquisitionForChannel(const unsigned int dmaIndex)
     return true;
 }
 
-void Framegrabber::stopCameraAcquisitionForChannel(const unsigned int dmaIndex)
+void Framegrabber::stopChannelHardware(DmaChannel& channel, Fg_Struct* handle)
 {
-    SgcCameraHandle* cameraHandle = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(_stateMutex);
-        if (CameraEntry* camera = findCamera(CameraTransport::CoaXPress, dmaIndex))
+    FramegrabberStopSequence::Callbacks callbacks;
+    callbacks.stopCamera = [this](const unsigned int dmaIndex) {
+        SgcCameraHandle* cameraHandle = nullptr;
         {
-            cameraHandle = camera->handle;
+            std::lock_guard<std::mutex> lock(_stateMutex);
+            if (CameraEntry* camera = findCamera(CameraTransport::CoaXPress, dmaIndex))
+            {
+                cameraHandle = camera->handle;
+            }
+        }
+        return cameraHandle ? Sgc_stopAcquisition(cameraHandle, 1) : SGC_OK;
+    };
+    callbacks.cameraConnected = [this](const unsigned int dmaIndex) {
+        SgcBoardHandle* board = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(_stateMutex);
+            board = _cxpBoard;
+        }
+        return board != nullptr && Sgc_isCameraAvailable(board, dmaIndex) != 0;
+    };
+    callbacks.cameraCodeIsDisconnected = [](const int code) {
+        return code == ERR_SGC_NOT_CONNECTED;
+    };
+    callbacks.cameraErrorText = [](const int code) {
+        return safeString(Sgc_getErrorDescription(code));
+    };
+    callbacks.stopDma = [handle, &channel](const unsigned int) {
+        return Fg_stopAcquireEx(handle, static_cast<int>(channel.index), channel.memory, 0);
+    };
+    // FG_TRANSFER_NOT_ACTIVE ("Transmission was not started", basler_fg.h
+    // Fg_stopAcquireEx) is the already-stopped case and stays unreported.
+    callbacks.dmaCodeIsNormal = [](const int code) { return code == FG_TRANSFER_NOT_ACTIVE; };
+    callbacks.dmaErrorText = [](const int code) {
+        return safeString(Fg_getErrorDescription(nullptr, code));
+    };
+
+    const std::size_t failuresBefore = _stopFailures.size();
+    // Documented order: stop the camera stream, then the frame grabber DMA.
+    // Both steps run even when the one before failed.
+    if (channel.cameraStarted.exchange(false, std::memory_order_acq_rel))
+    {
+        FramegrabberStopSequence::stopCameraStep(channel.index, callbacks, _stopFailures);
+    }
+    {
+        std::lock_guard<std::mutex> resourceLock(channel.resourceMutex);
+        if (handle && channel.memory
+            && channel.acquisitionStarted.exchange(false, std::memory_order_acq_rel))
+        {
+            FramegrabberStopSequence::stopDmaStep(channel.index, callbacks, _stopFailures);
         }
     }
-    if (cameraHandle)
+    for (const auto& failure : _stopFailures.failuresSince(failuresBefore))
     {
-        Sgc_stopAcquisition(cameraHandle, 1);
+        log("DMA(" + std::to_string(failure.dmaIndex) + ") " + failure.call + " failed: "
+                + failure.error,
+            true);
     }
+}
+
+void Framegrabber::retainDmaMemory(const unsigned int dmaIndex, dma_mem* memory)
+{
+    if (!memory)
+    {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(_stateMutex);
+    if (_retainedDmaMemories.count(dmaIndex) != 0)
+    {
+        log("DMA(" + std::to_string(dmaIndex) + ") already has retained buffer memory.", true);
+        return;
+    }
+    _retainedDmaMemories[dmaIndex] = memory;
+}
+
+bool Framegrabber::releaseRetainedDmaMemory(const unsigned int dmaIndex)
+{
+    Fg_Struct* handle = nullptr;
+    dma_mem* memory = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(_stateMutex);
+        handle = _handle;
+        if (const auto retained = _retainedDmaMemories.find(dmaIndex); retained != _retainedDmaMemories.end())
+        {
+            memory = retained->second;
+        }
+    }
+    if (!memory)
+    {
+        return true;
+    }
+    if (!handle)
+    {
+        std::lock_guard<std::mutex> lock(_stateMutex);
+        _retainedDmaMemories.erase(dmaIndex);
+        return true;
+    }
+    const int stopResult = Fg_stopAcquireEx(handle, static_cast<int>(dmaIndex), memory, 0);
+    if (stopResult != FG_OK && stopResult != FG_TRANSFER_NOT_ACTIVE)
+    {
+        log("DMA(" + std::to_string(dmaIndex)
+                + ") previous buffer memory could not be stopped before release: "
+                + safeString(Fg_getErrorDescription(nullptr, stopResult)) + ".",
+            true);
+        return false;
+    }
+    const int freeResult = Fg_FreeMemEx(handle, memory);
+    if (freeResult != FG_OK)
+    {
+        log("DMA(" + std::to_string(dmaIndex)
+                + ") previous buffer memory could not be released: "
+                + safeString(Fg_getErrorDescription(nullptr, freeResult)) + ".",
+            true);
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(_stateMutex);
+    _retainedDmaMemories.erase(dmaIndex);
+    return true;
 }
 
 void Framegrabber::requestStop()
@@ -2840,34 +3015,36 @@ void Framegrabber::requestStopChannels()
     }
     for (DmaChannel* channel : channels)
     {
-        // Documented order: stop the camera stream, then the frame grabber DMA.
-        if (channel->cameraStarted.exchange(false, std::memory_order_acq_rel))
-        {
-            stopCameraAcquisitionForChannel(channel->index);
-        }
-        std::lock_guard<std::mutex> resourceLock(channel->resourceMutex);
-        if (channel->memory
-            && channel->acquisitionStarted.exchange(false, std::memory_order_acq_rel))
-        {
-            Fg_stopAcquireEx(
-                handle,
-                static_cast<int>(channel->index),
-                channel->memory,
-                0);
-        }
+        stopChannelHardware(*channel, handle);
     }
 }
 
-void Framegrabber::stop()
+bool Framegrabber::stop(std::string* errorMessage)
 {
+    if (errorMessage)
+    {
+        errorMessage->clear();
+    }
     if (isLifecycleThread() || isAcquisitionThread())
     {
+        // Only a request here; the failures collected while the workers finish
+        // are reported by the next synchronous stop().
         requestStopChannels();
-        return;
+        return true;
     }
     LifecycleLock lifecycleLock(*this);
     requestStopChannels();
     joinStoppedChannels();
+    const auto failures = _stopFailures.take();
+    if (failures.empty())
+    {
+        return true;
+    }
+    if (errorMessage)
+    {
+        *errorMessage = FramegrabberStopSequence::formatFailures(failures);
+    }
+    return false;
 }
 
 bool Framegrabber::isAcquisitionThread() const

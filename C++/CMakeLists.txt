@@ -56,6 +56,7 @@ add_library(Framegrabber STATIC
     Framegrabber.h
     Framegrabber.cpp
     FramegrabberCameraGeometry.h
+    FramegrabberStopSequence.h
     FramegrabberCaptureTransaction.h
     FramegrabberOwnedBufferPool.h
     FramegrabberSystem.h
@@ -97,6 +98,16 @@ if(FRAMEGRABBER_BUILD_TESTS)
     add_test(
         NAME framegrabber_camera_geometry_sync_test
         COMMAND framegrabber_camera_geometry_sync_test
+    )
+    add_executable(framegrabber_stop_sequence_test
+        Tests/StopSequenceTest.cpp
+    )
+    target_include_directories(framegrabber_stop_sequence_test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+    add_test(
+        NAME framegrabber_stop_sequence_test
+        COMMAND framegrabber_stop_sequence_test
     )
     add_executable(framegrabber_owned_buffer_pool_test
         Tests/OwnedBufferPoolTest.cpp

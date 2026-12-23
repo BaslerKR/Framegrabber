@@ -13,6 +13,7 @@
 #include "siso_genicam.h"
 
 #include "FramegrabberFrameAnomalies.h"
+#include "FramegrabberStopSequence.h"
 #include "FramegrabberSystem.h"
 
 #include <atomic>
@@ -20,6 +21,7 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -406,7 +408,14 @@ public:
     [[nodiscard]] bool controlBusy() const noexcept;
 
     void grab(std::size_t frames = 0);
-    void stop();
+    /**
+     * @brief Stops acquisition and joins the DMA workers.
+     * @return False with @p errorMessage set when a hardware stop step failed after
+     *         the cleanup finished; the reason is reported once, a second stop
+     *         returns true. From a callback or acquisition thread this only
+     *         requests the stop and returns true.
+     */
+    bool stop(std::string* errorMessage = nullptr);
     void requestStop();
 
     [[nodiscard]] bool isGrabbing() const noexcept;
@@ -539,6 +548,10 @@ private:
     std::shared_ptr<const FramegrabberDetail::CaptureTransactionSlot> _captureTransaction;
     std::atomic<bool> _managedCaptureMode{false};
     std::vector<std::unique_ptr<DmaChannel>> _channels;
+    /** @brief Hardware stop failures of the current run, reported by stop(); guarded by its own mutex. */
+    FramegrabberStopSequence::Collector _stopFailures;
+    /** @brief DMA memory kept after a failed stop; guarded by _stateMutex, released before the next grab. */
+    std::map<unsigned int, dma_mem*> _retainedDmaMemories;
     std::vector<CameraEntry> _cxpCameras;
     std::vector<AppletInfo> _appletCatalog;
     std::uint64_t _connectionGeneration = 0;
@@ -624,7 +637,11 @@ private:
     void startChannel(unsigned int dmaIndex, std::size_t frames);
     void finishChannel(DmaChannel& channel);
     bool startCameraAcquisitionForChannel(unsigned int dmaIndex);
-    void stopCameraAcquisitionForChannel(unsigned int dmaIndex);
+    /** @brief Stops one channel's hardware in documented order (camera stream, then DMA). */
+    void stopChannelHardware(DmaChannel& channel, Fg_Struct* handle);
+    void retainDmaMemory(unsigned int dmaIndex, dma_mem* memory);
+    /** @brief Retries stop+free for memory kept after a failed stop; true when released. */
+    bool releaseRetainedDmaMemory(unsigned int dmaIndex);
     void clearAppletFeatureModels();
     void clearAppletFeatureModel(unsigned int dmaIndex);
     void refreshAppletFeatureAccess(std::vector<AppletFeatureNode>& model,

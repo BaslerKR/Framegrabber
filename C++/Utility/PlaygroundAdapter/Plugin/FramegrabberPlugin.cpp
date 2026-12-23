@@ -426,7 +426,12 @@ protected:
         m_stopping.store(true, std::memory_order_release);
         if (m_grabber != nullptr)
         {
-            m_grabber->stop();
+            std::string stopError;
+            if (!m_grabber->stop(&stopError))
+            {
+                log(playground::LogLevel::Warning,
+                    stopError.empty() ? "Frame grabber stop failed." : stopError);
+            }
             FramegrabberDetail::CaptureTransactionAccess::clearCaptureTransaction(*m_grabber);
             if (m_captureEndedCallback != 0) m_grabber->deregisterCaptureEndedCallback(m_captureEndedCallback);
             if (m_nodeCallback != 0) m_grabber->deregisterNodeUpdatedCallback(m_nodeCallback);
@@ -463,7 +468,16 @@ protected:
     void stop() override
     {
         m_stopping.store(true, std::memory_order_release);
-        if (m_grabber != nullptr) m_grabber->stop();
+        if (m_grabber != nullptr)
+        {
+            std::string stopError;
+            if (!m_grabber->stop(&stopError))
+            {
+                throw playground::DeviceError(
+                    stopError.empty() ? errorText("Stopping the frame grabber failed.") : stopError,
+                    playground::DeviceErrorKind::Failed);
+            }
+        }
     }
 
     void beforeReading() override
