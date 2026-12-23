@@ -1,6 +1,6 @@
 ## Unreleased
 
-- Report explicitly unavailable camera features without reading or displaying a value. A failed availability check keeps the existing observation and write-error behavior.
+- Report explicitly unavailable or unimplemented camera features without reading or displaying a value. A failed access-state check still allows best-effort observation and reports a distinct write error.
 
 - Adopt the optional read-only `IDeviceParameterQuery/1.0` contract: answer bounded exact connection/scope/name pages (case-sensitive, no wildcard or full-inventory fallback) through the same control gate and native observation as scalar parameters; preserve owner order and reject continuations after exact-target, tree, pure reorder, cross-scope order/set, or reconnect changes (descriptor-only changes advance only that leaf's revision) using a nonzero per-connection inventory revision. Scope-order state is bounded to live scopes and absent indices are not retained. Revision allocation is centralized and fails closed as `BackendFailure` for queries on exhaustion without wrap or reuse, including repeated requests and after reconnect, while connection admission remains unchanged. Only this optional capability is added; batch, event and structured-value support remain absent. The opt-in loopback test now references the DeviceRuntime module layout (`modules/DeviceRuntime/src/DeviceRuntime`).
 
