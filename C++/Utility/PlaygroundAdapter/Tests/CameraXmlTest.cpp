@@ -2,6 +2,7 @@
 
 #include <cassert>
 #include <string>
+#include <tuple>
 
 namespace
 {
@@ -112,6 +113,22 @@ int main()
     assert(start != nullptr);
     assert(start->tag == "Command");
     assert(start->categoryPath == std::vector<std::string>{"AcquisitionControl"});
+
+    // A UTF-8 byte order mark changes nothing; one that is not at the start is not XML.
+    const std::string mark = "\xEF\xBB\xBF";
+    const auto marked = FramegrabberCameraXml::parseDeclarations(mark + kCameraXml);
+    assert(marked.size() == declarations.size());
+    for (std::size_t i = 0; i < marked.size(); ++i)
+    {
+        const auto fields = [](const FramegrabberCameraXml::Declaration& value) {
+            return std::tie(value.name, value.tag, value.displayName, value.description, value.unit,
+                value.accessMode, value.visibility, value.implementedFeature, value.lockedFeature,
+                value.availableFeature, value.categoryPath, value.enumEntries);
+        };
+        assert(fields(marked[i]) == fields(declarations[i]));
+    }
+    assert(FramegrabberCameraXml::parseDeclarations(mark).empty());
+    assert(FramegrabberCameraXml::parseDeclarations(" " + mark + kCameraXml).empty());
 
     // A category that references itself terminates and still yields its features once.
     const char* const cyclic = R"XML(<RegisterDescription>

@@ -132,6 +132,7 @@ public:
 
     [[nodiscard]] bool document(Node& root)
     {
+        if (startsWith("\xEF\xBB\xBF")) m_index = 3; // The byte order mark that UTF-8 may start with.
         skipMiscellaneous();
         if (atEnd() || m_xml[m_index] != '<') return false;
         return element(root);
