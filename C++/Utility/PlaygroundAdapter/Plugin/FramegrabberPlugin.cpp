@@ -509,8 +509,6 @@ private:
                                        FramegrabberDetail::CaptureCopyGate& gate)
     {
         if (m_stopping.load(std::memory_order_acquire)) return Outcome::AbortedStop;
-        // In Single the core skips a dropped frame and waits for the next; only Live reports it.
-        const bool live = m_captureMode.load(std::memory_order_acquire) == playground::CaptureMode::Live;
         const std::string where = "DMA(" + std::to_string(descriptor.dmaIndex) + ") ";
         try
         {
@@ -520,7 +518,7 @@ private:
             using BuildOutcome = FramegrabberGraphicsFrameAdapter::FrameBuildOutcome;
             if (outcome == BuildOutcome::Unusable)
             {
-                if (live) frameFailed(where + failure, descriptor.dmaIndex);
+                frameFailed(where + failure, descriptor.dmaIndex);
                 return Outcome::DroppedInvalidOrFailed;
             }
             if (outcome == BuildOutcome::StorageRefused)
@@ -532,7 +530,8 @@ private:
             if (outcome == BuildOutcome::CopyDropped)
             {
                 if (m_stopping.load(std::memory_order_acquire)) return Outcome::AbortedStop;
-                if (live)
+                // The next frame can be complete, so the core goes on. frameFailed() would end Single.
+                if (m_captureMode.load(std::memory_order_acquire) == playground::CaptureMode::Live)
                 {
                     frameFailed("The frame was dropped because its buffer was overwritten during the copy.",
                                 descriptor.dmaIndex);
@@ -560,12 +559,12 @@ private:
         }
         catch (const std::exception& error)
         {
-            if (live) frameFailed(where + "frame failed: " + error.what(), descriptor.dmaIndex);
+            frameFailed(where + "frame failed: " + error.what(), descriptor.dmaIndex);
             return Outcome::DroppedInvalidOrFailed;
         }
         catch (...)
         {
-            if (live) frameFailed(where + "frame failed with an unknown exception.", descriptor.dmaIndex);
+            frameFailed(where + "frame failed with an unknown exception.", descriptor.dmaIndex);
             return Outcome::DroppedInvalidOrFailed;
         }
     }
