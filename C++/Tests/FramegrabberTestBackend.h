@@ -66,6 +66,8 @@ struct FramegrabberTestState
     bool cameraXmlEmpty = false;
     bool failCameraGateReads = false;
     bool failCameraAvailabilityReads = false;
+    bool cameraWidthAvailable = true;
+    int unavailableCameraWidthReads = 0;
     bool widthPrototypeMissing = false;
     bool disconnectBeforePrototype = false;
     std::int64_t widthMaximum = 65535;
@@ -573,6 +575,7 @@ struct FramegrabberTestBackend
             std::lock_guard<std::mutex> lock(shared->mutex);
             if (name == "Width")
             {
+                if (!shared->cameraWidthAvailable) ++shared->unavailableCameraWidthReads;
                 const auto stored = shared->cameraValues.find(name);
                 value = std::int64_t{stored == shared->cameraValues.end()
                     ? 1280 : std::stoll(stored->second)};
@@ -592,7 +595,7 @@ struct FramegrabberTestBackend
             if (name == "WidthAvailable")
             {
                 if (shared->failCameraAvailabilityReads) return false;
-                value = std::int64_t{1};
+                value = std::int64_t{shared->cameraWidthAvailable ? 1 : 0};
                 return true;
             }
             if (name == "Gain")

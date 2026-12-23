@@ -2528,7 +2528,37 @@ void FramegrabberControllerTests::parameterTreeCoversAppletAndCameraScopes()
     {
         std::lock_guard<std::mutex> lock(fake.state.mutex);
         fake.state.failCameraAvailabilityReads = false;
+        fake.state.cameraWidthAvailable = false;
     }
+    parameters = inventory();
+    QCOMPARE(parameters.result.error, DeviceParameterError::None);
+    const auto* unavailableWidth = findParameter(parameters.parameters, "Camera:cxp:0", "Width");
+    QVERIFY(unavailableWidth != nullptr);
+    QVERIFY(!unavailableWidth->available);
+    QVERIFY(!unavailableWidth->readable);
+    QVERIFY(!unavailableWidth->writable);
+    QVERIFY(!unavailableWidth->value.has_value());
+    QVERIFY(unavailableWidth->observationError.empty());
+    Sink<DeviceParameterResult> unavailableRead;
+    QCOMPARE(controller.requestReadParameter(unavailableWidth->target,
+        unavailableRead.completion()).error, DeviceParameterError::None);
+    QVERIFY(unavailableRead.wait());
+    const auto unavailableResult = unavailableRead.take();
+    QCOMPARE(unavailableResult.error, DeviceParameterError::Unavailable);
+    QVERIFY(unavailableResult.descriptor.has_value());
+    QVERIFY(!unavailableResult.descriptor->value.has_value());
+    {
+        std::lock_guard<std::mutex> lock(fake.state.mutex);
+        QCOMPARE(fake.state.unavailableCameraWidthReads, 0);
+        fake.state.cameraWidthAvailable = true;
+    }
+    parameters = inventory();
+    const auto* availableWidth = findParameter(parameters.parameters, "Camera:cxp:0", "Width");
+    QVERIFY(availableWidth != nullptr);
+    QVERIFY(availableWidth->readable);
+    QVERIFY(availableWidth->writable);
+    QVERIFY(availableWidth->value.has_value());
+    QCOMPARE(std::get<std::int64_t>(*availableWidth->value), std::int64_t(1280));
 
     {
         std::lock_guard<std::mutex> lock(fake.state.mutex);

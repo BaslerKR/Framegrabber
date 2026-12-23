@@ -645,7 +645,8 @@ DeviceParameterDescriptor FramegrabberSourceController::observeCameraParameter(
             writable = false;
         }
     }
-    result.readable = readable && result.kind != Kind::Command;
+    // A verified unavailable node forbids reads as well as writes.
+    result.readable = available && readable && result.kind != Kind::Command;
     result.writable = writable;
     result.available = available && (result.readable || result.writable);
     if (!result.available)
