@@ -253,13 +253,7 @@ FrameBuildOutcome buildFrame(
         return FrameBuildOutcome::Unusable;
     }
 
-    GraphicsImageSource source;
-    source.data = nullptr;
-    source.width = fit->width;
-    source.height = fit->height;
-    source.format = fit->format;
-    source.stride = fit->addStride;
-    auto image = builder.addImage("image", source, "Image");
+    auto image = builder.addImage("image", fit->width, fit->height, fit->format, "Image", {}, fit->addStride);
     image->bitsPerPixel = descriptor.bitsPerPixel;
     image->sourceFormat = descriptor.fgFormat;
     image->bitAlignment = ::graphicsBitAlignment(descriptor.bitAlignment);
