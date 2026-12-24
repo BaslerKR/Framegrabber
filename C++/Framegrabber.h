@@ -35,6 +35,7 @@ class Framegrabber;
 
 namespace FramegrabberDetail
 {
+struct CaptureCameraFacts;
 struct CaptureTransactionAccess;
 struct CaptureTransactionSlot;
 }
@@ -328,12 +329,15 @@ public:
     /**
      * @brief Reports that one DMA worker ended acquisition by itself.
      * @note Called from the DMA worker when the driver ends the transfer, when
-     *       acquisition cannot start on the worker, or when camera startup fails
-     *       after grab() returned. It is not called for a requested stop or for
-     *       reaching the frame limit of grab(frames).
+     *       acquisition cannot start on the worker, when camera startup fails
+     *       after grab() returned, or when the camera or the board stops answering
+     *       while no image arrives. @p boardLost means that the board itself is
+     *       gone. It is not called for a requested stop or for reaching the frame
+     *       limit of grab(frames).
      */
     using CaptureEndedCallback = std::function<void(unsigned int dmaIndex,
-                                                    const std::string& reason)>;
+                                                    const std::string& reason,
+                                                    bool boardLost)>;
     CallbackId registerCaptureEndedCallback(CaptureEndedCallback callback);
     bool deregisterCaptureEndedCallback(CallbackId id);
     void clearCaptureEndedCallbacks();
@@ -566,6 +570,8 @@ private:
     std::atomic<bool> _startingChannels{false};
     std::atomic<std::uint64_t> _frameSeq{0};
     std::atomic<unsigned int> _activeChannels{0};
+    /** @brief Counts camera feature writes, after which an earlier exposure may not hold. */
+    std::atomic<std::uint64_t> _cameraWrites{0};
 
     mutable std::mutex _statusCallbackMutex;
     CallbackMap<StatusCallback> _statusCallbacks;
@@ -636,7 +642,18 @@ private:
     void releaseHandles();
     void startChannel(unsigned int dmaIndex, std::size_t frames);
     void finishChannel(DmaChannel& channel);
-    bool startCameraAcquisitionForChannel(unsigned int dmaIndex);
+    /**
+     * @brief Starts the camera of one DMA after reading what @p facts needs.
+     * @returns An empty string, or why the camera did not start, in words for the user.
+     */
+    [[nodiscard]] std::string startCameraAcquisitionForChannel(unsigned int dmaIndex,
+                                                               FramegrabberDetail::CaptureCameraFacts& facts);
+    /** @brief Reads the identity and the exposure of one connected camera. */
+    void readCameraFacts(unsigned int dmaIndex, FramegrabberDetail::CaptureCameraFacts& facts) const;
+    /** @brief Asks the camera of one DMA whether it is there, without writing anything. */
+    [[nodiscard]] bool cameraAnswers(unsigned int dmaIndex) const;
+    /** @brief Asks the driver whether the board is there and alive. */
+    [[nodiscard]] bool boardAnswers() const;
     /** @brief Stops one channel's hardware in documented order (camera stream, then DMA). */
     void stopChannelHardware(DmaChannel& channel, Fg_Struct* handle);
     void retainDmaMemory(unsigned int dmaIndex, dma_mem* memory);
@@ -654,7 +671,7 @@ private:
                     CameraTransport transport,
                     unsigned int dmaIndex,
                     const std::string& nodeName);
-    void notifyCaptureEnded(unsigned int dmaIndex, const std::string& reason);
+    void notifyCaptureEnded(unsigned int dmaIndex, const std::string& reason, bool boardLost = false);
     void log(const std::string& message, bool warning = false) const;
 };
 

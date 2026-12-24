@@ -62,7 +62,7 @@ enum class FrameBuildOutcome
  *
  * Fits the layout, adds the image, copies the DMA bytes into the builder's
  * memory through `copyGate` (including its overwrite check), then sets the
- * capture facts on the image and the frame metadata. The caller publishes
+ * capture facts and the camera on the image and the frame metadata. The caller publishes
  * the builder and delivers the result; on CopyDropped the builder must not
  * be published.
  */

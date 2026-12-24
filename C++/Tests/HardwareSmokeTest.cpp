@@ -165,7 +165,9 @@ int main()
     std::atomic<bool> stopModelReads{false};
     std::atomic<std::size_t> modelReads{0};
 
-    FramegrabberSystem system;
+    FramegrabberSystem system(true, [](const std::string& message, const bool warning) {
+        (warning ? std::cerr : std::cout) << "[Framegrabber] " << message << std::endl;
+    });
     if (!system.isInitialized() || !system.updateFramegrabberList()) return 1;
     const auto boards = system.getCachedBoardInfo();
     if (boards.empty())

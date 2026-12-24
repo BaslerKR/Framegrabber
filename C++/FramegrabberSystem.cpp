@@ -10,7 +10,6 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
-#include <iostream>
 #include <tuple>
 #include <utility>
 
@@ -320,7 +319,7 @@ std::size_t& libraryReferences()
 }
 }
 
-bool FramegrabberSystem::acquireLibraries()
+bool FramegrabberSystem::acquireLibraries() const
 {
     std::lock_guard<std::mutex> lock(libraryMutex());
     if (libraryReferences() == 0)
@@ -330,20 +329,20 @@ bool FramegrabberSystem::acquireLibraries()
         const int result = Fg_InitLibraries(nullptr);
         if (result != FG_OK)
         {
-            syslog("Library initialization failed: "
+            log("Library initialization failed: "
                        + std::string(Fg_getErrorDescription(nullptr, result)),
                 true);
             return false;
         }
         const char* version = Fg_getSWVersion();
-        syslog("Library initialization succeeded (Framegrabber SDK "
+        log("Library initialization succeeded (Framegrabber SDK "
             + std::string(version ? version : "unknown") + ").");
         if (sdkVersionBefore(version ? version : "", {5, 11, 9}))
         {
             // Framegrabber SDK 5.11.9 fixes fglib board-state crashes during applet
             // operations (ticket 359034); earlier runtimes can fault when an applet with
             // CXP camera control is replaced in the same process.
-            syslog("Framegrabber SDK 5.11.9 or later is recommended: replacing an applet "
+            log("Framegrabber SDK 5.11.9 or later is recommended: replacing an applet "
                    "can crash earlier SDK runtimes.",
                 true);
         }
@@ -374,7 +373,8 @@ std::string FramegrabberSystem::BoardInfo::displayName() const
     return name + " (" + serial + ")";
 }
 
-FramegrabberSystem::FramegrabberSystem(const bool discoverBoardsOnCreate)
+FramegrabberSystem::FramegrabberSystem(const bool discoverBoardsOnCreate, LogCallback log)
+    : _log(std::move(log))
 {
     _initialized = acquireLibraries();
     if (_initialized && discoverBoardsOnCreate)
@@ -417,7 +417,7 @@ bool FramegrabberSystem::updateFramegrabberList()
                                 buffer,
                                 &bufferLength) != FG_OK)
     {
-        syslog("Failed to query the number of frame grabber boards.", true);
+        log("Failed to query the number of frame grabber boards.", true);
         return false;
     }
 
@@ -735,8 +735,7 @@ bool FramegrabberSystem::resolveBoard(const std::string& boardName, BoardInfo& b
     return true;
 }
 
-void FramegrabberSystem::syslog(const std::string& message, const bool warning)
+void FramegrabberSystem::log(const std::string& message, const bool warning) const
 {
-    std::ostream& output = warning ? std::cerr : std::cout;
-    output << "[Framegrabber] " << message << std::endl;
+    if (_log) _log(message, warning);
 }

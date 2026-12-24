@@ -18,6 +18,9 @@ class Framegrabber;
 class FramegrabberSystem
 {
 public:
+    /** @brief Receives the messages of this system and its frame grabbers, from any thread. */
+    using LogCallback = std::function<void(const std::string& message, bool warning)>;
+
     /** @brief Retrieves one consumer-owned resource claim for a board serial. */
     using ResourceClaimFn = std::function<std::shared_ptr<void>(const std::string& boardSerial,
                                                                 std::string& error)>;
@@ -61,7 +64,8 @@ public:
         bool supportsCameraControl = false;
     };
 
-    explicit FramegrabberSystem(bool discoverBoardsOnCreate = true);
+    /** @param log Without one the messages are dropped. */
+    explicit FramegrabberSystem(bool discoverBoardsOnCreate = true, LogCallback log = {});
     ~FramegrabberSystem();
 
     FramegrabberSystem(const FramegrabberSystem&) = delete;
@@ -97,13 +101,14 @@ public:
 
     bool resolveBoard(const std::string& boardName, BoardInfo& board) const;
 
-    static void syslog(const std::string& message, bool warning = false);
+    void log(const std::string& message, bool warning = false) const;
 
 private:
     // fglib5 library state is process-wide; every system shares one reference.
-    static bool acquireLibraries();
+    bool acquireLibraries() const;
     static void releaseLibraries();
 
+    const LogCallback _log;
     bool _initialized = false;
     ResourceClaimFn _resourceClaim;
     mutable std::mutex _mutex;

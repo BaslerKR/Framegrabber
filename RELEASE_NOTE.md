@@ -1,5 +1,13 @@
 ## Unreleased
 
+- End a capture whose hardware went away. A pulled camera cable used to look like a long wait and Live went on silently. While no image arrives the camera and the board are now asked, reading only, whether they are still there: a lost camera fails the capture with a reason and a lost board reports the device as lost. A camera that answers never ends a wait for a trigger.
+
+- Say that no camera answered on the port, and what to check, when a start finds no camera. The SDK detail goes to the log.
+
+- Give each frame the camera's vendor, model, serial number and exposure time, read once before the capture, and read the timestamp frequency once instead of for every frame.
+
+- Send the messages of the core to the Playground log. They were written to the console, where nobody saw them.
+
 - Report a failed hardware stop instead of looking like a normal stop: camera and DMA stop failures are collected per run and reported once by `stop()` after the cleanup, the plugin throws them from its stop (also after a Single that already delivered its frame), and DMA buffer memory that did not stop is kept and released before the next start. Already-stopped and disconnected-camera results stay unreported.
 
 - Rework the Playground plugin on the Plugin SDK v1. Boards are found by search and opened directly; a board without a bootable applet still opens so one can be loaded. Applet and MCF loading, saving and camera discovery are device actions, and the panel shows the loaded applet and configuration state. Live and Single capture work with parameters during capture, and each frame carries its device frame number, timestamp, image tag and sequence. The `boards` and `applets-refresh` actions are gone: boards come from search and applets are listed on open.

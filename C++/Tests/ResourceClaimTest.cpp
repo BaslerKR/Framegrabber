@@ -7,6 +7,7 @@
 #include <iostream>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -77,7 +78,9 @@ int main()
     const auto board = testBoard();
 
     ClaimState state;
-    FramegrabberSystem system(false);
+    // Messages go to whoever owns the system, not to a console that no user sees.
+    std::vector<std::string> messages;
+    FramegrabberSystem system(false, [&messages](const std::string& message, bool) { messages.push_back(message); });
     if (!expect(system.isInitialized(), "The frame grabber SDK runtime did not initialize.")) return 1;
     system.setCachedBoardInfo({board});
     Framegrabber* framegrabber = nullptr;
@@ -95,6 +98,8 @@ int main()
     });
     framegrabber = system.addFramegrabber();
     if (!expect(framegrabber, "The test frame grabber was not created.")) return 1;
+    if (!expect(!messages.empty() && messages.front().find("Library initialization") != std::string::npos,
+            "The system did not hand its messages to the log callback.")) return 1;
 
     const bool opened = framegrabber->loadApplet(applet.path.string());
     if (opened)

@@ -42,6 +42,8 @@ struct CaptureFrameDescriptor
     std::uint64_t frameSeq = 0;
     /** Same-transfer capture facts; absent facts stay absent and valid zero remains zero. */
     CaptureFrameFacts captureFacts;
+    /** The camera of this DMA; empty without camera control. */
+    CaptureCameraFacts camera;
 };
 
 /** @brief Destination layout the consumer fitted for one frame copy. */

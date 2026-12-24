@@ -102,6 +102,10 @@ int main()
         descriptor.captureFacts.timestampTicks = 999U;
         descriptor.captureFacts.timestampFrequency = 1000U;
         descriptor.captureFacts.imageTag = 7U;
+        descriptor.camera.vendor = "Vendor";
+        descriptor.camera.model = "Model";
+        descriptor.camera.serialNumber = "24012345";
+        descriptor.camera.exposureTimeUs = 250.5;
 
         const Built built = build(descriptor, {1U, 2U, 3U, 4U});
         assert(built.outcome == BuildOutcome::Built);
@@ -121,8 +125,14 @@ int main()
         assert(resource->descriptor.capture.time.ticks == 999U);
         assert(resource->descriptor.capture.time.ticksPerSecond == 1000U);
         assert(resource->descriptor.capture.time.clock == GraphicsClock::Device);
+        assert(resource->descriptor.capture.camera.vendor == "Vendor");
+        assert(resource->descriptor.capture.camera.model == "Model");
+        assert(resource->descriptor.capture.camera.serialNumber == "24012345");
+        const auto* const exposure =
+            resource->descriptor.capture.attributes.find(GraphicsAttributeName::ExposureTime);
+        assert(exposure != nullptr && exposure->real == 250.5 && exposure->unit == "us");
         // The frame index stays unset; the SDK numbers each source when delivering.
-        assert(built.frame->metadata().frameIndex == 0U);
+        assert(built.frame->metadata().frameIndex == decltype(built.frame->metadata().frameIndex){});
         assert(built.frame->metadata().frameId == "123");
         const auto* const tag = built.frame->metadata().attributes.find("framegrabber.imageTag");
         assert(tag != nullptr && tag->integer == 7);
@@ -140,6 +150,8 @@ int main()
         // No capture facts were sampled: nothing is invented.
         assert(built.frame->metadata().frameId.empty());
         assert(built.frame->firstImage()->descriptor.capture.time.clock == GraphicsClock::None);
+        assert(built.frame->firstImage()->descriptor.capture.camera.model.empty());
+        assert(built.frame->firstImage()->descriptor.capture.attributes.empty());
         assert(built.frame->metadata().attributes.find("framegrabber.imageTag") == nullptr);
     }
 

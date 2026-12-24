@@ -364,7 +364,10 @@ public:
 protected:
     void open() override
     {
-        m_system = std::make_unique<FramegrabberSystem>(false);
+        m_system = std::make_unique<FramegrabberSystem>(
+            false, [this](const std::string& message, const bool warning) {
+                log(warning ? playground::LogLevel::Warning : playground::LogLevel::Info, message);
+            });
         if (!m_system->isInitialized())
             throw playground::DeviceError("Frame grabber runtime initialization failed.",
                                           playground::DeviceErrorKind::Unavailable);
@@ -391,7 +394,10 @@ protected:
             [this](Framegrabber::FeatureSource, Framegrabber::CameraTransport, unsigned int,
                    const std::string&) { parametersChanged(); });
         m_captureEndedCallback = m_grabber->registerCaptureEndedCallback(
-            [this](unsigned int, const std::string& reason) { captureFailed(reason); });
+            [this](unsigned int, const std::string& reason, const bool boardLost) {
+                if (boardLost) deviceLost(reason);
+                else captureFailed(reason);
+            });
 
         m_grabber->refreshAppletCatalog(boardName());
         std::string bootApplet;
@@ -1607,7 +1613,10 @@ protected:
         std::unique_ptr<FramegrabberSystem> system;
         try
         {
-            system = std::make_unique<FramegrabberSystem>();
+            system = std::make_unique<FramegrabberSystem>(
+                true, [this](const std::string& message, const bool warning) {
+                    log(warning ? playground::LogLevel::Warning : playground::LogLevel::Info, message);
+                });
         }
         catch (const std::exception& error)
         {

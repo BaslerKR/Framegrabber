@@ -1,4 +1,6 @@
 #include "Framegrabber.h"
+
+#include "FramegrabberConnectionWatch.h"
 #include "FramegrabberCaptureTransaction.h"
 #include <cassert>
 #include "FramegrabberRuntimeDiagnostics.h"
@@ -16,6 +18,7 @@
 #include <array>
 #include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -29,6 +32,7 @@ namespace
 // The SDK interprets this timeout in seconds. Keep it short so a disconnected
 // camera or an idle trigger source cannot delay stop()/close() for a long time.
 constexpr int kFrameWaitTimeoutSeconds = 1;
+constexpr std::uint32_t kCameraAnswerTimeoutMilliseconds = 1000;
 // Time Sgc_scanPortsEx waits for at least one camera, as in the SDK discovery examples.
 constexpr int kCameraDiscoveryTimeoutMilliseconds = 10000;
 
@@ -153,6 +157,18 @@ bool appletReferenceMatchesPath(const std::string& appletReference,
     }
     return referencePath.extension().empty()
         && lowercase(candidatePath.stem().string()) == referenceFileName;
+}
+
+/**
+ * Reads the DeviceVersion bootstrap register, which every CoaXPress camera has. The request goes to
+ * the camera itself and not through the GenApi cache, so only a camera that is there answers.
+ */
+bool readsCameraRegister(SgcCameraHandle* handle)
+{
+    constexpr std::uint64_t kDeviceVersionAddress = 0x2070;
+    char version[32] = {};
+    return Sgc_memoryReadFromCameraWithTimeout(handle, version, kDeviceVersionAddress, sizeof(version),
+                                               kCameraAnswerTimeoutMilliseconds) == SGC_OK;
 }
 
 std::string safeString(const char* value)
@@ -655,6 +671,8 @@ struct Framegrabber::DmaChannel
     std::atomic<bool> stopRequested{false};
     std::atomic<bool> acquisitionStarted{false};
     std::atomic<bool> cameraStarted{false};
+    /** @brief The camera stopped answering; stopping its stream cannot succeed. */
+    std::atomic<bool> cameraLost{false};
     std::atomic<std::uint64_t> delivered{0};
     FramegrabberDetail::ProducerRuntimeCounters diagnostics;
     std::atomic<std::uint64_t> skipped{0};
@@ -690,6 +708,8 @@ struct Framegrabber::CameraEntry
     CameraInfo info;
     SgcCameraHandle* handle = nullptr;
     std::string featureXml;
+    /** @brief Whether the register read of the connection check worked right after connecting. */
+    bool answersReads = false;
     /** @brief Physical master port (CAM_PROP_MASTERPORT) from the scan; the DMA index is not a port. */
     bool portKnown = false;
     unsigned int masterPort = 0;
@@ -2219,29 +2239,40 @@ void Framegrabber::startChannel(const unsigned int dmaIndex, const std::size_t f
                     log(reason, true);
                     if (!channelPtr->stopRequested.load(std::memory_order_acquire))
                     {
-                        notifyCaptureEnded(dmaIndex, reason);
+                        notifyCaptureEnded(dmaIndex, reason, acquireResult == FG_DEVICE_REMOVED);
                     }
                     finishChannel(*channelPtr);
                     return;
                 }
                 channelPtr->acquisitionStarted.store(true, std::memory_order_release);
 
-                if (!startCameraAcquisitionForChannel(dmaIndex))
+                FramegrabberDetail::CaptureCameraFacts cameraFacts;
+                const std::string startFailure = startCameraAcquisitionForChannel(dmaIndex, cameraFacts);
+                if (!startFailure.empty())
                 {
                     // A CXP channel cannot deliver frames without its camera stream.
                     // Stop the DMA worker instead of spinning the frame wait loop.
-                    const std::string reason =
-                        "DMA(" + std::to_string(dmaIndex)
-                        + ") camera startup failed; acquisition cannot start.";
-                    log(reason, true);
                     if (!channelPtr->stopRequested.load(std::memory_order_acquire))
                     {
-                        notifyCaptureEnded(dmaIndex, reason);
+                        notifyCaptureEnded(dmaIndex, startFailure);
                     }
                     finishChannel(*channelPtr);
                     return;
                 }
                 channelPtr->cameraStarted.store(true, std::memory_order_release);
+
+                std::optional<std::uint64_t> timestampFrequency;
+                if (std::uint64_t frequency = 0;
+                    Fg_getParameterEx(handle, FG_TIMESTAMP_LONG_FREQUENCY, &frequency, 0, nullptr, 0) == FG_OK)
+                {
+                    timestampFrequency = frequency;
+                }
+                using Watch = FramegrabberDetail::ConnectionWatch;
+                Watch watch([this] { return boardAnswers(); },
+                            [this, dmaIndex] { return cameraAnswers(dmaIndex); }, Watch::Clock::now());
+                const std::string boardLostReason =
+                    "DMA(" + std::to_string(dmaIndex) + ") lost the frame grabber board: it no longer answers. "
+                    "Check that the board is seated and powered, then search for devices again.";
 
                 frameindex_t lastPicture = 0;
                 std::size_t delivered = 0;
@@ -2301,24 +2332,43 @@ void Framegrabber::startChannel(const unsigned int dmaIndex, const std::size_t f
                     const auto waitOutcome = channelPtr->diagnostics.noteWaitResult(picture, stopping);
                     using WaitOutcome = FramegrabberDetail::ProducerRuntimeCounters::WaitOutcome;
                     // The tested classification owns both loop action and failure accounting.
-                    if (waitOutcome == WaitOutcome::Idle) continue;
+                    if (waitOutcome == WaitOutcome::Idle)
+                    {
+                        if (stopping) continue;
+                        const Watch::State state = watch.waitedWithoutFrame(Watch::Clock::now());
+                        if (state == Watch::State::Connected) continue;
+                        // A stop that began while the hardware was asked is not a loss.
+                        if (channelPtr->stopRequested.load(std::memory_order_acquire)) break;
+                        const bool boardLost = state == Watch::State::BoardLost;
+                        std::string reason = boardLostReason;
+                        if (!boardLost)
+                        {
+                            channelPtr->cameraLost.store(true, std::memory_order_release);
+                            reason = "DMA(" + std::to_string(dmaIndex) + ") lost the camera: it no longer answers. "
+                                "Check the camera cable and power, then start again.";
+                        }
+                        log(reason, true);
+                        notifyCaptureEnded(dmaIndex, reason, boardLost);
+                        break;
+                    }
                     if (waitOutcome == WaitOutcome::Ended)
                     {
                         if (!stopping)
                         {
                             // FG_TRANSFER_NOT_ACTIVE: the driver ended the acquisition, for
                             // example after its FG_TIMEOUT. Waiting again cannot succeed.
-                            const std::string reason =
-                                "DMA(" + std::to_string(dmaIndex) + ") acquisition ended: "
-                                + safeString(Fg_getErrorDescription(
-                                    nullptr,
-                                    static_cast<int>(picture)))
-                                + " (" + std::to_string(picture) + ").";
+                            const bool boardLost = picture == FG_DEVICE_REMOVED || watch.boardGone();
+                            const std::string reason = boardLost
+                                ? boardLostReason
+                                : "DMA(" + std::to_string(dmaIndex) + ") acquisition ended: "
+                                    + safeString(Fg_getErrorDescription(nullptr, static_cast<int>(picture)))
+                                    + " (" + std::to_string(picture) + ").";
                             log(reason, true);
-                            notifyCaptureEnded(dmaIndex, reason);
+                            notifyCaptureEnded(dmaIndex, reason, boardLost);
                         }
                         break;
                     }
+                    watch.frameArrived(Watch::Clock::now());
 
                     if (picture > nextPicture)
                     {
@@ -2411,6 +2461,12 @@ void Framegrabber::startChannel(const unsigned int dmaIndex, const std::size_t f
                         descriptor.bitAlignment = bitAlignment;
                         descriptor.dmaIndex = dmaIndex;
                         descriptor.frameSeq = frameSeq;
+                        descriptor.camera = cameraFacts;
+                        if (_cameraWrites.load(std::memory_order_acquire) != cameraFacts.cameraWritesWhenRead)
+                        {
+                            descriptor.camera.exposureTimeUs.reset();
+                        }
+                        descriptor.captureFacts.timestampFrequency = timestampFrequency;
 
                         // Sample all per-image facts against the same DMA buffer and picture
                         // number the transaction copies; failed or unavailable queries leave the
@@ -2435,11 +2491,6 @@ void Framegrabber::startChannel(const unsigned int dmaIndex, const std::size_t f
                                     static_cast<int>(dmaIndex), channelPtr->memory,
                                     picture) == FG_OK) {
                                 descriptor.captureFacts.timestampTicks = timestampTicks;
-                            }
-                            std::uint64_t timestampFrequency = 0;
-                            if (Fg_getParameterEx(handle, FG_TIMESTAMP_LONG_FREQUENCY,
-                                    &timestampFrequency, 0, nullptr, 0) == FG_OK) {
-                                descriptor.captureFacts.timestampFrequency = timestampFrequency;
                             }
                         }
 
@@ -2782,66 +2833,138 @@ void Framegrabber::finishChannel(DmaChannel& channel)
     }
 }
 
-bool Framegrabber::startCameraAcquisitionForChannel(const unsigned int dmaIndex)
+bool Framegrabber::boardAnswers() const
+{
+    unsigned int boardIndex = 0;
+    {
+        std::lock_guard<std::mutex> lock(_stateMutex);
+        boardIndex = _boardIndex;
+    }
+    std::string status;
+    return Fg_getStringSystemInformationForBoardIndex(boardIndex, INFO_BOARDSTATUS, PROP_ID_VALUE, status) == FG_OK
+        && !status.empty()
+        && (std::strtoull(status.c_str(), nullptr, 0) & INFO_BOARDSTATUS_DEAD) == 0;
+}
+
+bool Framegrabber::cameraAnswers(const unsigned int dmaIndex) const
+{
+    std::lock_guard<std::mutex> lock(_stateMutex);
+    if (!_cameraControlRequired)
+    {
+        // Camera Link: the board sees the clock of the camera, also while no frame is triggered.
+        int status = 0;
+        return _handle
+            && Fg_getParameterWithType(_handle, FG_CAMSTATUS, &status, dmaIndex, FG_PARAM_TYPE_INT32_T) == FG_OK
+            && status > 0;
+    }
+    const CameraEntry* camera = findCamera(CameraTransport::CoaXPress, dmaIndex);
+    return camera && camera->handle && camera->answersReads && readsCameraRegister(camera->handle);
+}
+
+void Framegrabber::readCameraFacts(const unsigned int dmaIndex,
+                                   FramegrabberDetail::CaptureCameraFacts& facts) const
+{
+    {
+        std::lock_guard<std::mutex> lock(_stateMutex);
+        const CameraEntry* camera = findCamera(CameraTransport::CoaXPress, dmaIndex);
+        if (!camera) return;
+        facts.vendor = camera->info.vendor;
+        facts.model = camera->info.model;
+        facts.serialNumber = camera->info.serial;
+    }
+    // ExposureTime is only the exposure of a frame when the camera times it by itself and does
+    // not change it on its own. A camera without these features does neither.
+    const auto featureText = [this, dmaIndex](const char* name)
+    {
+        ParameterValue value{std::string{}};
+        return getCameraFeature(CameraTransport::CoaXPress, dmaIndex, name, value)
+            ? std::get<std::string>(value) : std::string{};
+    };
+    // Read first: a write that arrives while the values are read makes the exposure doubtful.
+    facts.cameraWritesWhenRead = _cameraWrites.load(std::memory_order_acquire);
+    const std::string mode = featureText("ExposureMode");
+    const std::string automatic = featureText("ExposureAuto");
+    ParameterValue exposure{0.0};
+    if ((mode.empty() || mode == "Timed") && (automatic.empty() || automatic == "Off")
+        && getCameraFeature(CameraTransport::CoaXPress, dmaIndex, "ExposureTime", exposure))
+    {
+        facts.exposureTimeUs = std::get<double>(exposure);
+    }
+}
+
+std::string Framegrabber::startCameraAcquisitionForChannel(const unsigned int dmaIndex,
+                                                           FramegrabberDetail::CaptureCameraFacts& facts)
 {
     // Startup runs on the DMA worker, not under _lifecycleMutex. Serialize it with
     // the stop phase so a stop that already cleared _isRunning cannot be followed
     // by a new camera acquisition start.
     std::lock_guard<std::mutex> startupLock(_cameraStartupMutex);
+    const std::string dma = "DMA(" + std::to_string(dmaIndex) + ")";
+    const auto failed = [this](std::string reason)
+    {
+        setLastError(FG_ERROR, reason);
+        return reason;
+    };
     if (!_isRunning.load(std::memory_order_acquire))
     {
-        return false;
+        return dma + " acquisition was stopped before the camera started.";
     }
 
     bool cameraControlRequired = false;
+    bool cameraControlAvailable = false;
     {
         std::lock_guard<std::mutex> lock(_stateMutex);
         cameraControlRequired = _cameraControlRequired;
+        cameraControlAvailable = _cxpBoard != nullptr;
     }
     if (!cameraControlRequired)
     {
         // Test and non-CXP applets generate DMA frames without a CXP camera.
-        return true;
+        return {};
+    }
+    if (!cameraControlAvailable)
+    {
+        return failed(dma + " cannot start: the camera control of this applet is not available. "
+                            "Load the applet again.");
     }
 
-    SgcCameraHandle* cameraHandle = nullptr;
-    if (connectCameraUnlocked(CameraTransport::CoaXPress, dmaIndex))
+    const std::string noCamera = "No camera answered on the port of " + dma
+        + ". Check the CoaXPress cable and the camera power, then use Rediscover cameras and start again.";
+    if (!connectCameraUnlocked(CameraTransport::CoaXPress, dmaIndex))
     {
-        // Synchronize before this DMA starts so a camera that connected late still
-        // matches the applet geometry.
-        if (!synchronizeCameraGeometry(dmaIndex))
-        {
-            log("DMA(" + std::to_string(dmaIndex)
-                    + ") camera acquisition cannot start because its geometry did not match the applet.",
-                true);
-            return false;
-        }
+        return failed(noCamera);
+    }
+    SgcCameraHandle* cameraHandle = nullptr;
+    bool answersReads = false;
+    {
         std::lock_guard<std::mutex> lock(_stateMutex);
-        if (CameraEntry* camera = findCamera(CameraTransport::CoaXPress, dmaIndex))
+        if (const CameraEntry* camera = findCamera(CameraTransport::CoaXPress, dmaIndex))
         {
             cameraHandle = camera->handle;
+            answersReads = camera->answersReads;
         }
     }
-    if (!cameraHandle)
+    // A camera that was unplugged since discovery still has its handle. Say so instead of
+    // reporting whatever the first access to it runs into.
+    const auto silent = [this, dmaIndex, answersReads] { return answersReads && !cameraAnswers(dmaIndex); };
+    // Synchronize before this DMA starts so a camera that connected late still
+    // matches the applet geometry.
+    if (!synchronizeCameraGeometry(dmaIndex))
     {
-        setLastError(
-            FG_ERROR,
-            "DMA(" + std::to_string(dmaIndex)
-                + ") camera acquisition cannot start because no connected CXP camera is mapped.");
-        return false;
+        return failed(silent() ? noCamera
+                               : dma + " cannot start: the camera image size could not be set to the applet's.");
     }
+    readCameraFacts(dmaIndex, facts);
 
     const int result = Sgc_startAcquisition(cameraHandle, 1);
     if (result != SGC_OK)
     {
-        setLastError(
-            FG_ERROR,
-            "DMA(" + std::to_string(dmaIndex) + ") camera acquisition start failed: "
-                + safeString(Sgc_getErrorDescription(result)));
-        return false;
+        log(dma + " camera acquisition start failed: " + safeString(Sgc_getErrorDescription(result)), true);
+        return failed(silent() ? noCamera
+                               : dma + " cannot start: the camera refused to start acquisition. "
+                                       "Check the camera cable and power, then start again.");
     }
-    log("DMA(" + std::to_string(dmaIndex) + ") camera acquisition started.");
-    return true;
+    return {};
 }
 
 void Framegrabber::stopChannelHardware(DmaChannel& channel, Fg_Struct* handle)
@@ -2862,7 +2985,9 @@ void Framegrabber::stopChannelHardware(DmaChannel& channel, Fg_Struct* handle)
                 cameraHandle = camera->handle;
             }
         }
-        return cameraHandle ? Sgc_stopAcquisition(cameraHandle, 1) : SGC_OK;
+        if (!cameraHandle) return SGC_OK;
+        const int result = Sgc_stopAcquisition(cameraHandle, 1);
+        return channel.cameraLost.load(std::memory_order_acquire) ? SGC_OK : result;
     };
     callbacks.cameraConnected = [this](const unsigned int dmaIndex) {
         SgcCameraHandle* cameraHandle = nullptr;
@@ -4172,6 +4297,7 @@ bool Framegrabber::refreshCamerasUnlocked(const bool resetDiscovery)
             continue;
         }
         camera.info.connected = true;
+        camera.answersReads = readsCameraRegister(camera.handle);
         camera.featureXml = readCameraXmlProperty(camera.handle);
         if (camera.featureXml.empty() && Sgc_loadCameraXml(camera.handle) == SGC_OK)
         {
@@ -4373,6 +4499,7 @@ bool Framegrabber::connectCameraUnlocked(const CameraTransport transport,
         return false;
     }
     camera->info.connected = true;
+    camera->answersReads = readsCameraRegister(camera->handle);
     camera->featureXml = readCameraXmlProperty(camera->handle);
     if (camera->featureXml.empty() && Sgc_loadCameraXml(camera->handle) == SGC_OK)
     {
@@ -4549,6 +4676,8 @@ bool Framegrabber::setCameraFeature(const CameraTransport transport,
             return false;
         }
 
+        // Before the write, so that no frame taken with the new value carries the old exposure.
+        _cameraWrites.fetch_add(1, std::memory_order_acq_rel);
         success = std::visit(
             [&](const auto& current) -> bool
             {
@@ -4626,6 +4755,7 @@ bool Framegrabber::executeCameraCommand(const CameraTransport transport,
     {
         std::lock_guard<std::mutex> lock(_stateMutex);
         CameraEntry* camera = findCamera(transport, dmaIndex);
+        _cameraWrites.fetch_add(1, std::memory_order_acq_rel);
         success = camera
                   && camera->handle
                   && camera->info.connected
@@ -4987,7 +5117,8 @@ void Framegrabber::notifyNode(const FeatureSource source,
     }
 }
 
-void Framegrabber::notifyCaptureEnded(const unsigned int dmaIndex, const std::string& reason)
+void Framegrabber::notifyCaptureEnded(const unsigned int dmaIndex, const std::string& reason,
+                                      const bool boardLost)
 {
     CallbackReentry callbackReentry(*this);
     std::vector<CaptureEndedCallback> callbacks;
@@ -5003,7 +5134,7 @@ void Framegrabber::notifyCaptureEnded(const unsigned int dmaIndex, const std::st
     {
         try
         {
-            callback(dmaIndex, reason);
+            callback(dmaIndex, reason, boardLost);
         }
         catch (const std::exception& exception)
         {
@@ -5018,7 +5149,7 @@ void Framegrabber::notifyCaptureEnded(const unsigned int dmaIndex, const std::st
 
 void Framegrabber::log(const std::string& message, const bool warning) const
 {
-    FramegrabberSystem::syslog(message, warning);
+    if (_system) _system->log(message, warning);
 }
 
 Framegrabber::RuntimeDiagnostics Framegrabber::runtimeDiagnostics(std::optional<unsigned> dmaIndex) const

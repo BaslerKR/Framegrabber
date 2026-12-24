@@ -50,11 +50,21 @@ The Playground device plugin is a separate MODULE built by one `playground_add_d
   Single captures one frame per DMA; parameters and commands work during Live
   and Single.
 - **Capture ending by itself.** When a DMA worker ends acquisition on its own
-  (the driver ends the transfer, acquisition cannot start, or camera startup
-  fails after start returned), the core reports it through
+  (the driver ends the transfer, acquisition cannot start, camera startup fails
+  after start returned, or the hardware goes away), the core reports it through
   `registerCaptureEndedCallback` and the plugin ends the capture with that
-  reason. A single unusable DMA frame is a failed frame of its source instead;
-  a copy whose buffer was overwritten is dropped and counted.
+  reason: `deviceLost()` when the board is gone, `captureFailed()` otherwise.
+  When no camera answers at start, the reason names the DMA port and asks to
+  check cable and power; the SDK detail goes to the log. A single unusable DMA
+  frame is a failed frame of its source instead; a copy whose buffer was
+  overwritten is dropped and counted.
+- **Lost camera or board.** A cable pulled during Live only looks like a long
+  wait, so while no image arrives the core asks every 2 s whether the hardware
+  is still there, reading only: the board status from the driver, and for a CXP
+  camera its `DeviceVersion` bootstrap register (for a Camera Link applet the
+  `FG_CAMSTATUS` parameter). Three checks in a row without an answer end the
+  capture. A camera that answers never ends a wait for a trigger, and a question
+  that already failed when the capture started is not asked at all.
 - **Declared actions.** `framegrabber.applet-load`, `framegrabber.applet-load-file`,
   `framegrabber.configuration-load`, `framegrabber.configuration-save` and
   `framegrabber.cameras-refresh` change the device and publish the panel icons
@@ -92,12 +102,19 @@ The Playground device plugin is a separate MODULE built by one `playground_add_d
 Each accepted DMA image becomes one `GraphicsFrame` whose image carries the
 same-transfer capture facts: `FG_IMAGE_NUMBER` as the frame id,
 `FG_TIMESTAMP_LONG` as the capture time ticks in the device clock at
-`FG_TIMESTAMP_LONG_FREQUENCY` Hz, and the adapter's per-capture sequence as the
-frame index and the `framegrabber.captureSequence` frame attribute.
+`FG_TIMESTAMP_LONG_FREQUENCY` Hz (read once per capture), and the adapter's
+per-capture sequence as the `framegrabber.captureSequence` frame attribute. The
+frame index is left to Playground, which numbers the frames of each source.
 `FG_IMAGE_TAG` is the `framegrabber.imageTag` frame attribute. Missing or
 failed SDK facts stay absent and valid zero values are retained; trigger and
 encoder applet parameters are not per-transfer image facts and are not
 published.
+
+A CXP capture also carries the camera's vendor, model and serial number and its
+`ExposureTime` in microseconds, read once before the camera starts. The exposure
+is given only when the camera times it itself (`ExposureMode` absent or
+`Timed`, `ExposureAuto` absent or `Off`), and it is withdrawn for the rest of
+the capture after any camera feature write or command.
 
 ## Acquisition Contract
 
@@ -132,7 +149,11 @@ Acquisition uses `Fg_AcquireEx(..., ACQ_STANDARD, ...)` with `setDMABufferCount(
 
 Stopping follows the SDK order: the CXP camera stream (`Sgc_stopAcquisition`) stops first, then the DMA (`Fg_stopAcquireEx`). After that the buffers are freed (`Fg_FreeMemEx`). A failed stop step is collected per run, logged, and reported once by `stop()` after the cleanup finishes; the Playground plugin throws it from its stop after a Single as well. Buffer memory whose DMA did not stop is kept and released before the next start instead of being freed while the board may still write to it.
 
-Callbacks run on acquisition workers. Keep them bounded, do not access GUI objects directly, and stop acquisition and join workers before closing the board or destroying callbacks. `registerCaptureEndedCallback` reports a DMA worker that ends acquisition by itself — the driver ends the transfer, acquisition cannot start on the worker, or camera startup fails after `grab()` returned — with the DMA index and reason; a requested stop and reaching the `grab(frames)` limit are not reported. `GrabbingStatus(false)` is published once per run: a requested stop publishes it on the requesting thread before workers finish and before final statistics are recorded; natural completion publishes it on the last acquisition worker after that run's statistics are recorded. If no channel starts, `grab()` publishes it on the caller thread. A callback may call `stop()` or `requestStop()`, but those calls only request acquisition stop and do not join the worker; `isGrabbing()==false` therefore does not prove that callback execution has finished. Applet/configuration/camera lifecycle changes and a new `grab()` from a callback are refused with an explicit reason. Calling `close()` from a callback only requests acquisition stop and records that the board was not closed; close the board from an owning thread after workers finish. `tryBeginControl()` and `endControl()` return false and set `lastError()` when called from a callback, and a callback cannot release another operation's control gate. A node-update callback may write the same value, but the nested node notification is suppressed. A callback return is not an admission signal: the worker already moved on to the newest frame and never waits for downstream processing.
+The optional log callback of the `FramegrabberSystem` constructor receives every
+message of the core (the plugin passes it to the Playground log); without one
+the messages are dropped. The core writes nothing to the console.
+
+Callbacks run on acquisition workers. Keep them bounded, do not access GUI objects directly, and stop acquisition and join workers before closing the board or destroying callbacks. `registerCaptureEndedCallback` reports a DMA worker that ends acquisition by itself — the driver ends the transfer, acquisition cannot start on the worker, camera startup fails after `grab()` returned, or the camera or board stops answering while no image arrives — with the DMA index, the reason and whether the board itself is gone; a requested stop and reaching the `grab(frames)` limit are not reported. `GrabbingStatus(false)` is published once per run: a requested stop publishes it on the requesting thread before workers finish and before final statistics are recorded; natural completion publishes it on the last acquisition worker after that run's statistics are recorded. If no channel starts, `grab()` publishes it on the caller thread. A callback may call `stop()` or `requestStop()`, but those calls only request acquisition stop and do not join the worker; `isGrabbing()==false` therefore does not prove that callback execution has finished. Applet/configuration/camera lifecycle changes and a new `grab()` from a callback are refused with an explicit reason. Calling `close()` from a callback only requests acquisition stop and records that the board was not closed; close the board from an owning thread after workers finish. `tryBeginControl()` and `endControl()` return false and set `lastError()` when called from a callback, and a callback cannot release another operation's control gate. A node-update callback may write the same value, but the nested node notification is suppressed. A callback return is not an admission signal: the worker already moved on to the newest frame and never waits for downstream processing.
 
 ## Applet and Configuration Contract
 

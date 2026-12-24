@@ -275,6 +275,13 @@ FrameBuildOutcome buildFrame(
     {
         capture.time.ticksPerSecond = *descriptor.captureFacts.timestampFrequency;
     }
+    capture.camera.vendor = descriptor.camera.vendor;
+    capture.camera.model = descriptor.camera.model;
+    capture.camera.serialNumber = descriptor.camera.serialNumber;
+    if (descriptor.camera.exposureTimeUs)
+    {
+        capture.attributes.setReal(GraphicsAttributeName::ExposureTime, *descriptor.camera.exposureTimeUs, "us");
+    }
 
     GraphicsFrameMetadata& metadata = builder.metadata();
     if (descriptor.captureFacts.frameId)

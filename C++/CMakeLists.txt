@@ -56,6 +56,7 @@ add_library(Framegrabber STATIC
     Framegrabber.h
     Framegrabber.cpp
     FramegrabberCameraGeometry.h
+    FramegrabberConnectionWatch.h
     FramegrabberStopSequence.h
     FramegrabberCaptureTransaction.h
     FramegrabberOwnedBufferPool.h
@@ -109,6 +110,9 @@ if(FRAMEGRABBER_BUILD_TESTS)
         NAME framegrabber_stop_sequence_test
         COMMAND framegrabber_stop_sequence_test
     )
+    add_executable(framegrabber_connection_watch_test Tests/ConnectionWatchTest.cpp)
+    target_include_directories(framegrabber_connection_watch_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    add_test(NAME framegrabber_connection_watch_test COMMAND framegrabber_connection_watch_test)
     add_executable(framegrabber_owned_buffer_pool_test
         Tests/OwnedBufferPoolTest.cpp
     )
@@ -250,6 +254,7 @@ if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.25)
             framegrabber_callback_reentry_test
             framegrabber_image_layout_test
             framegrabber_config_load_test
+            framegrabber_connection_watch_test
             framegrabber_graphics_image_adapter_test
             framegrabber_camera_xml_test
             FramegrabberHardwareSmokeTest)
