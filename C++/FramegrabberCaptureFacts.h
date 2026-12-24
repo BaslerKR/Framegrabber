@@ -28,7 +28,9 @@ struct CaptureCameraFacts
  * does not change it on its own.
  *
  * A camera without one of the two features does not do what the feature would allow. A feature
- * that the camera has but did not tell leaves the answer open, which is a no.
+ * that the camera has but did not tell leaves the answer open, which is a no. A camera lacks a
+ * feature for certain only when its description names it nowhere, however the description is
+ * written; the description has to name ExposureTime, or it is not one that can be searched.
  *
  * @param mode ExposureMode, absent when it could not be read.
  * @param automatic ExposureAuto, absent when it could not be read.
@@ -42,8 +44,8 @@ struct CaptureCameraFacts
                                          const char* feature)
     {
         if (value) return *value == fixed;
-        return !featureXml.empty()
-            && featureXml.find("Name=\"" + std::string(feature) + "\"") == std::string::npos;
+        return featureXml.find("ExposureTime") != std::string::npos
+            && featureXml.find(feature) == std::string::npos;
     };
     return isOrLacks(mode, "Timed", "ExposureMode") && isOrLacks(automatic, "Off", "ExposureAuto");
 }

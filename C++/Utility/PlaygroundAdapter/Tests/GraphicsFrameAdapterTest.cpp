@@ -97,7 +97,7 @@ int main()
 {
     {
         using FramegrabberDetail::exposureIsFixed;
-        const std::string both = R"(<Enumeration Name="ExposureMode"/><Enumeration Name="ExposureAuto"/>)";
+        const std::string both = R"(<Float Name="ExposureTime"/><Enumeration Name="ExposureMode"/><Enumeration Name="ExposureAuto"/>)";
         const std::string neither = R"(<Float Name="ExposureTime"/>)";
         assert(exposureIsFixed("Timed", "Off", both));
         assert(!exposureIsFixed("Timed", "Continuous", both));
@@ -105,9 +105,20 @@ int main()
         // A camera without the features exposes as ExposureTime says.
         assert(exposureIsFixed(std::nullopt, std::nullopt, neither));
         // A read that fails now does not mean that the camera has no automatic exposure.
-        assert(!exposureIsFixed("Timed", std::nullopt, both));
-        assert(!exposureIsFixed(std::nullopt, "Off", both));
+        for (const std::string& description : {both,
+                 std::string("<Float Name='ExposureTime'/><Enumeration Name='ExposureMode'/>"
+                             "<Enumeration Name='ExposureAuto'/>"),
+                 std::string("<Float Name = \"ExposureTime\"/><Enumeration NameSpace=\"Standard\"\n  Name = "
+                             "\"ExposureMode\"/><Enumeration Name\t=\t'ExposureAuto'></Enumeration>")})
+        {
+            assert(exposureIsFixed("Timed", "Off", description));
+            assert(!exposureIsFixed("Timed", "Continuous", description));
+            assert(!exposureIsFixed("Timed", std::nullopt, description));
+            assert(!exposureIsFixed(std::nullopt, "Off", description));
+        }
+        // A description that is missing or cannot be searched proves nothing.
         assert(!exposureIsFixed("Timed", std::nullopt, {}));
+        assert(!exposureIsFixed("Timed", std::nullopt, std::string("<\0F\0l\0o\0a\0t\0", 12)));
     }
 
     {
