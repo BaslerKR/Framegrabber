@@ -2872,20 +2872,19 @@ void Framegrabber::readCameraFacts(const unsigned int dmaIndex,
         facts.model = camera->info.model;
         facts.serialNumber = camera->info.serial;
     }
-    // ExposureTime is only the exposure of a frame when the camera times it by itself and does
-    // not change it on its own. A camera without these features does neither.
-    const auto featureText = [this, dmaIndex](const char* name)
+    const auto featureText = [this, dmaIndex](const char* name) -> std::optional<std::string>
     {
         ParameterValue value{std::string{}};
-        return getCameraFeature(CameraTransport::CoaXPress, dmaIndex, name, value)
-            ? std::get<std::string>(value) : std::string{};
+        if (!getCameraFeature(CameraTransport::CoaXPress, dmaIndex, name, value)) return std::nullopt;
+        return std::get<std::string>(value);
     };
     // Read first: a write that arrives while the values are read makes the exposure doubtful.
     facts.cameraWritesWhenRead = _cameraWrites.load(std::memory_order_acquire);
-    const std::string mode = featureText("ExposureMode");
-    const std::string automatic = featureText("ExposureAuto");
+    const auto mode = featureText("ExposureMode");
+    const auto automatic = featureText("ExposureAuto");
     ParameterValue exposure{0.0};
-    if ((mode.empty() || mode == "Timed") && (automatic.empty() || automatic == "Off")
+    if (FramegrabberDetail::exposureIsFixed(
+            mode, automatic, getCameraFeatureXml(CameraTransport::CoaXPress, dmaIndex))
         && getCameraFeature(CameraTransport::CoaXPress, dmaIndex, "ExposureTime", exposure))
     {
         facts.exposureTimeUs = std::get<double>(exposure);

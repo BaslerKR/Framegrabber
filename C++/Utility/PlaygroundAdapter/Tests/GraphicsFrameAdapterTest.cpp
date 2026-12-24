@@ -96,6 +96,21 @@ FramegrabberDetail::CaptureFrameDescriptor mono8Descriptor(const std::size_t siz
 int main()
 {
     {
+        using FramegrabberDetail::exposureIsFixed;
+        const std::string both = R"(<Enumeration Name="ExposureMode"/><Enumeration Name="ExposureAuto"/>)";
+        const std::string neither = R"(<Float Name="ExposureTime"/>)";
+        assert(exposureIsFixed("Timed", "Off", both));
+        assert(!exposureIsFixed("Timed", "Continuous", both));
+        assert(!exposureIsFixed("TriggerWidth", "Off", both));
+        // A camera without the features exposes as ExposureTime says.
+        assert(exposureIsFixed(std::nullopt, std::nullopt, neither));
+        // A read that fails now does not mean that the camera has no automatic exposure.
+        assert(!exposureIsFixed("Timed", std::nullopt, both));
+        assert(!exposureIsFixed(std::nullopt, "Off", both));
+        assert(!exposureIsFixed("Timed", std::nullopt, {}));
+    }
+
+    {
         auto descriptor = mono8Descriptor(4U, 2, 2, 2);
         descriptor.fgFormat = 77;
         descriptor.captureFacts.frameId = 123U;

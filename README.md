@@ -100,11 +100,12 @@ The Playground device plugin is a separate MODULE built by one `playground_add_d
 ### Capture metadata
 
 Each accepted DMA image becomes one `GraphicsFrame` whose image carries the
-same-transfer capture facts: `FG_IMAGE_NUMBER` as the frame id,
+same-transfer capture facts: `FG_IMAGE_NUMBER` as the frame index and id,
 `FG_TIMESTAMP_LONG` as the capture time ticks in the device clock at
 `FG_TIMESTAMP_LONG_FREQUENCY` Hz (read once per capture), and the adapter's
-per-capture sequence as the `framegrabber.captureSequence` frame attribute. The
-frame index is left to Playground, which numbers the frames of each source.
+per-capture sequence as the `framegrabber.captureSequence` frame attribute.
+Playground numbers a frame whose number the SDK did not tell. The exposure time
+is given only when the camera is known to use the same one for every frame.
 `FG_IMAGE_TAG` is the `framegrabber.imageTag` frame attribute. Missing or
 failed SDK facts stay absent and valid zero values are retained; trigger and
 encoder applet parameters are not per-transfer image facts and are not

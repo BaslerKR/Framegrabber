@@ -17,11 +17,36 @@ struct CaptureCameraFacts
     std::string vendor;
     std::string model;
     std::string serialNumber;
-    /** Absent when the camera did not report it or does not control the exposure by itself. */
+    /** Absent when the camera did not report it or when it may not be the same for every frame. */
     std::optional<double> exposureTimeUs;
     /** Camera feature writes before the exposure was read. */
     std::uint64_t cameraWritesWhenRead = 0;
 };
+
+/**
+ * @brief Whether ExposureTime is the exposure of every frame: the camera times it by itself and
+ * does not change it on its own.
+ *
+ * A camera without one of the two features does not do what the feature would allow. A feature
+ * that the camera has but did not tell leaves the answer open, which is a no.
+ *
+ * @param mode ExposureMode, absent when it could not be read.
+ * @param automatic ExposureAuto, absent when it could not be read.
+ * @param featureXml The GenICam description of the camera; empty when it is not known.
+ */
+[[nodiscard]] inline bool exposureIsFixed(const std::optional<std::string>& mode,
+                                          const std::optional<std::string>& automatic,
+                                          const std::string& featureXml)
+{
+    const auto isOrLacks = [&featureXml](const std::optional<std::string>& value, const char* fixed,
+                                         const char* feature)
+    {
+        if (value) return *value == fixed;
+        return !featureXml.empty()
+            && featureXml.find("Name=\"" + std::string(feature) + "\"") == std::string::npos;
+    };
+    return isOrLacks(mode, "Timed", "ExposureMode") && isOrLacks(automatic, "Off", "ExposureAuto");
+}
 
 /**
  * @brief Same-transfer capture facts sampled from one DMA image buffer.
