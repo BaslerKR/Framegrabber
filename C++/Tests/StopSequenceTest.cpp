@@ -35,6 +35,9 @@ struct Fixture
     int dmaCalls = 0;
     int connectedCalls = 0;
     std::string order;
+    bool usePortMap = false;
+    std::vector<CameraPortEntry> portEntries;
+    std::function<bool(unsigned int)> available;
 
     Callbacks callbacks()
     {
@@ -49,8 +52,12 @@ struct Fixture
             order += 'D';
             return dmaCode;
         };
-        callbacks.cameraConnected = [this](const unsigned int) {
+        callbacks.cameraConnected = [this](const unsigned int dmaIndex) {
             ++connectedCalls;
+            if (usePortMap)
+            {
+                return !cameraDisconnected(portEntries, dmaIndex, available);
+            }
             return connected;
         };
         callbacks.cameraCodeIsDisconnected = [](const int code) { return code == kDisconnected; };
@@ -163,6 +170,41 @@ int main()
         collector.add({0, "Fg_stopAcquireEx", "dma error -2042"});
         collector.clear();
         expect(collector.take().empty(), "a new grab clears collected failures");
+    }
+
+    {
+        // DMA index and physical port differ (crossed/multi-link layout): DMA 0
+        // sits on port 2, DMA 1 on port 0. Only port 2 has no camera.
+        Fixture fixture;
+        fixture.cameraCode = kDisconnected;
+        fixture.usePortMap = true;
+        fixture.portEntries = {{0, true, 2}, {1, true, 0}};
+        fixture.available = [](const unsigned int physicalPort) { return physicalPort == 0; };
+        expect(cameraDisconnected(fixture.portEntries, 0, fixture.available),
+            "DMA 0 is disconnected through its physical port 2");
+        expect(!cameraDisconnected(fixture.portEntries, 1, fixture.available),
+            "DMA 1 stays connected through its physical port 0");
+        expect(!cameraDisconnected(fixture.portEntries, 7, fixture.available),
+            "an unmapped DMA is never proven disconnected");
+        Collector collector;
+        stopChannel(0, fixture.callbacks(), collector);
+        expect(collector.size() == 0, "unplugged camera on port 2 reports no stop error for DMA 0");
+        stopChannel(1, fixture.callbacks(), collector);
+        const auto failures = collector.take();
+        expect(failures.size() == 1 && failures[0].dmaIndex == 1,
+            "connected camera on port 0 keeps the DMA 1 stop error");
+        expect(fixture.connectedCalls == 2, "presence is queried through the mapped ports");
+    }
+
+    {
+        Fixture fixture;
+        fixture.cameraCode = kDisconnected;
+        fixture.usePortMap = true;
+        fixture.portEntries = {{0, false, 0}};
+        fixture.available = [](const unsigned int) { return false; };
+        Collector collector;
+        stopChannel(0, fixture.callbacks(), collector);
+        expect(collector.size() == 1, "an unknown physical port keeps the stop error");
     }
 
     if (failures != 0)

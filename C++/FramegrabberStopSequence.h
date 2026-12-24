@@ -89,6 +89,39 @@ private:
     std::vector<Failure> _failures;
 };
 
+/** @brief Physical port remembered for one DMA's camera, from the discovery scan. */
+struct CameraPortEntry
+{
+    unsigned int dmaIndex = 0;
+    bool portKnown = false;
+    unsigned int physicalPort = 0;
+};
+
+/**
+ * @brief Whether this DMA's camera is proven disconnected: its entry has a
+ *        known physical port and the presence query finds no camera there.
+ *        An unknown port or entry is never disconnected, so the stop failure
+ *        that led here stays reported. The presence query receives the
+ *        physical port, never the DMA index.
+ */
+inline bool cameraDisconnected(const std::vector<CameraPortEntry>& entries,
+                             const unsigned int dmaIndex,
+                             const std::function<bool(unsigned int)>& cameraAvailable)
+{
+    if (!cameraAvailable)
+    {
+        return false;
+    }
+    for (const auto& entry : entries)
+    {
+        if (entry.dmaIndex == dmaIndex)
+        {
+            return entry.portKnown && !cameraAvailable(entry.physicalPort);
+        }
+    }
+    return false;
+}
+
 struct Callbacks
 {
     /** Returns the vendor stop code for the camera stream (0 is success). */

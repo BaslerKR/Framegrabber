@@ -686,6 +686,9 @@ struct Framegrabber::CameraEntry
     CameraInfo info;
     SgcCameraHandle* handle = nullptr;
     std::string featureXml;
+    /** @brief Physical master port (CAM_PROP_MASTERPORT) from the scan; the DMA index is not a port. */
+    bool portKnown = false;
+    unsigned int masterPort = 0;
 };
 
 std::string Framegrabber::CameraInfo::displayName() const
@@ -2839,8 +2842,14 @@ bool Framegrabber::startCameraAcquisitionForChannel(const unsigned int dmaIndex)
 
 void Framegrabber::stopChannelHardware(DmaChannel& channel, Fg_Struct* handle)
 {
+    // The callbacks carry the exchange guards and the resource lock, so the
+    // product and the unit test run the same sequence function.
     FramegrabberStopSequence::Callbacks callbacks;
-    callbacks.stopCamera = [this](const unsigned int dmaIndex) {
+    callbacks.stopCamera = [this, &channel](const unsigned int dmaIndex) {
+        if (!channel.cameraStarted.exchange(false, std::memory_order_acq_rel))
+        {
+            return SGC_OK;
+        }
         SgcCameraHandle* cameraHandle = nullptr;
         {
             std::lock_guard<std::mutex> lock(_stateMutex);
@@ -2852,12 +2861,46 @@ void Framegrabber::stopChannelHardware(DmaChannel& channel, Fg_Struct* handle)
         return cameraHandle ? Sgc_stopAcquisition(cameraHandle, 1) : SGC_OK;
     };
     callbacks.cameraConnected = [this](const unsigned int dmaIndex) {
+        SgcCameraHandle* cameraHandle = nullptr;
         SgcBoardHandle* board = nullptr;
+        std::vector<FramegrabberStopSequence::CameraPortEntry> ports;
         {
             std::lock_guard<std::mutex> lock(_stateMutex);
             board = _cxpBoard;
+            if (CameraEntry* camera = findCamera(CameraTransport::CoaXPress, dmaIndex))
+            {
+                cameraHandle = camera->handle;
+            }
+            ports.reserve(_cxpCameras.size());
+            for (const CameraEntry& camera : _cxpCameras)
+            {
+                ports.push_back({camera.info.dmaIndex, camera.portKnown, camera.masterPort});
+            }
         }
-        return board != nullptr && Sgc_isCameraAvailable(board, dmaIndex) != 0;
+        // Ask this very camera first: CAM_PROP_ISCONNECTED is the CXP connection
+        // state of its handle (siso_genicam.h). No lock is held during the query;
+        // guarding the handle lifetime stays with the lifecycle lock of the caller.
+        if (cameraHandle)
+        {
+            unsigned int connected = 0;
+            unsigned int propertyType = SGC_PROPERTY_TYPE_UINT;
+            if (Sgc_getCameraPropertyWithType(
+                    cameraHandle, CAM_PROP_ISCONNECTED, &connected, &propertyType, nullptr) == SGC_OK
+                && propertyType == SGC_PROPERTY_TYPE_UINT)
+            {
+                return connected != 0;
+            }
+        }
+        if (!board)
+        {
+            return true; // Undeterminable: keep the stop failure.
+        }
+        // Fall back to the physical master port remembered at the scan; the DMA
+        // index is not a port and must never be queried as one.
+        return !FramegrabberStopSequence::cameraDisconnected(
+            ports, dmaIndex, [board](const unsigned int physicalPort) {
+                return Sgc_isCameraAvailable(board, physicalPort) != 0;
+            });
     };
     callbacks.cameraCodeIsDisconnected = [](const int code) {
         return code == ERR_SGC_NOT_CONNECTED;
@@ -2866,6 +2909,12 @@ void Framegrabber::stopChannelHardware(DmaChannel& channel, Fg_Struct* handle)
         return safeString(Sgc_getErrorDescription(code));
     };
     callbacks.stopDma = [handle, &channel](const unsigned int) {
+        std::lock_guard<std::mutex> resourceLock(channel.resourceMutex);
+        if (!handle || !channel.memory
+            || !channel.acquisitionStarted.exchange(false, std::memory_order_acq_rel))
+        {
+            return FG_OK;
+        }
         return Fg_stopAcquireEx(handle, static_cast<int>(channel.index), channel.memory, 0);
     };
     // FG_TRANSFER_NOT_ACTIVE ("Transmission was not started", basler_fg.h
@@ -2878,18 +2927,7 @@ void Framegrabber::stopChannelHardware(DmaChannel& channel, Fg_Struct* handle)
     const std::size_t failuresBefore = _stopFailures.size();
     // Documented order: stop the camera stream, then the frame grabber DMA.
     // Both steps run even when the one before failed.
-    if (channel.cameraStarted.exchange(false, std::memory_order_acq_rel))
-    {
-        FramegrabberStopSequence::stopCameraStep(channel.index, callbacks, _stopFailures);
-    }
-    {
-        std::lock_guard<std::mutex> resourceLock(channel.resourceMutex);
-        if (handle && channel.memory
-            && channel.acquisitionStarted.exchange(false, std::memory_order_acq_rel))
-        {
-            FramegrabberStopSequence::stopDmaStep(channel.index, callbacks, _stopFailures);
-        }
-    }
+    FramegrabberStopSequence::stopChannel(channel.index, callbacks, _stopFailures);
     for (const auto& failure : _stopFailures.failuresSince(failuresBefore))
     {
         log("DMA(" + std::to_string(failure.dmaIndex) + ") " + failure.call + " failed: "
@@ -4087,6 +4125,15 @@ bool Framegrabber::refreshCamerasUnlocked(const bool resetDiscovery)
             continue;
         }
         entry.info.dmaIndex = dmaIndex;
+        // The physical master port is not the DMA index (multi-link cameras and
+        // crossed cables differ); remember it for the stop-time presence query.
+        unsigned int masterPort = 0;
+        if (Sgc_getCameraPropertyWithType(
+                handle, CAM_PROP_MASTERPORT, &masterPort, &propertyType, nullptr) == SGC_OK)
+        {
+            entry.portKnown = true;
+            entry.masterPort = masterPort;
+        }
         discovered.push_back(std::move(entry));
     }
 
