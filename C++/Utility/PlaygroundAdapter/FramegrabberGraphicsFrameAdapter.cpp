@@ -203,12 +203,9 @@ std::optional<FittedImage> fitImage(
         const auto sourceStride = static_cast<std::size_t>(descriptor.stride);
         const bool padded = minimumRow != 0U && sourceStride < minimumRow;
         fit.sourceStride = sourceStride;
-        const std::size_t addStride = padded ? minimumRow : sourceStride;
         if (minimumRow != 0U && fit.width > 0
-            && layoutAddressable(addStride, static_cast<std::size_t>(fit.height))
             && layoutAddressable(minimumRow, static_cast<std::size_t>(fit.height)))
         {
-            fit.addStride = static_cast<int>(addStride);
             const std::size_t plannedBytes = minimumRow * static_cast<std::size_t>(fit.height);
             if (formatMapped) noteAnomaly(anomalies, Reason::UnknownFormatMapped, descriptor, fit, plannedBytes);
             if (trimmed) noteAnomaly(anomalies, Reason::OddWidthTrimmed, descriptor, fit, plannedBytes);
@@ -234,7 +231,6 @@ std::optional<FittedImage> fitImage(
     fit.width = static_cast<int>(width);
     fit.height = static_cast<int>(height);
     fit.sourceStride = width;
-    fit.addStride = static_cast<int>(width);
     noteAnomaly(anomalies, hasLayout(format) ? Reason::InvalidGeometryRaw : Reason::UnknownFormatRaw,
                 descriptor, fit, width * height);
     return fit;
@@ -253,7 +249,7 @@ FrameBuildOutcome buildFrame(
         return FrameBuildOutcome::Unusable;
     }
 
-    auto image = builder.addImage("image", fit->width, fit->height, fit->format, "Image", {}, fit->addStride);
+    auto image = builder.addImage("image", fit->width, fit->height, fit->format, "Image");
     image->bitsPerPixel = descriptor.bitsPerPixel;
     image->sourceFormat = descriptor.fgFormat;
     image->bitAlignment = ::graphicsBitAlignment(descriptor.bitAlignment);

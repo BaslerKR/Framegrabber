@@ -23,8 +23,7 @@ namespace FramegrabberGraphicsFrameAdapter
  * @brief One DMA descriptor fitted into a GraphicsEngine image layout.
  *
  * `sourceStride` is the row spacing to read the delivered bytes with.
- * `addStride` is a stride the builder accepts for planning; the reserved
- * image rows are tightly packed at the format's minimum row size.
+ * The rows of the image follow each other without padding.
  */
 struct FittedImage
 {
@@ -32,7 +31,6 @@ struct FittedImage
     int width = 0;
     int height = 0;
     std::size_t sourceStride = 0;
-    int addStride = 0;
 };
 
 /**
