@@ -647,6 +647,10 @@ struct Framegrabber::DmaChannel
     std::thread thread;
     std::thread::id workerThreadId;
     std::mutex resourceMutex;
+    /** @brief Serializes the whole hardware stop sequence of this channel. */
+    std::mutex stopMutex;
+    /** @brief Set under resourceMutex when the DMA stop failed; guards the free decision. */
+    bool dmaStopFailed = false;
     std::shared_ptr<OwnedBufferPool> ownedBufferPool;
     std::atomic<bool> stopRequested{false};
     std::atomic<bool> acquisitionStarted{false};
@@ -2738,7 +2742,7 @@ void Framegrabber::finishChannel(DmaChannel& channel)
             std::lock_guard<std::mutex> resourceLock(channel.resourceMutex);
             if (handle && channel.memory)
             {
-                if (_stopFailures.hasDmaFailure(channel.index))
+                if (FramegrabberStopSequence::shouldKeepDmaMemory(channel.dmaStopFailed))
                 {
                     // The DMA may still write to this memory, and Fg_FreeMemEx
                     // refuses while a transfer is active. Keep the handle for
@@ -2908,26 +2912,44 @@ void Framegrabber::stopChannelHardware(DmaChannel& channel, Fg_Struct* handle)
     callbacks.cameraErrorText = [](const int code) {
         return safeString(Sgc_getErrorDescription(code));
     };
-    callbacks.stopDma = [handle, &channel](const unsigned int) {
+    // FG_TRANSFER_NOT_ACTIVE ("Transmission was not started", basler_fg.h
+    // Fg_stopAcquireEx) is the already-stopped case and stays unreported. One
+    // predicate drives both the keep-memory decision below and the collector.
+    const auto dmaCodeIsNormal = [](const int code) { return code == FG_TRANSFER_NOT_ACTIVE; };
+    callbacks.dmaCodeIsNormal = dmaCodeIsNormal;
+    callbacks.stopDma = [handle, &channel, dmaCodeIsNormal](const unsigned int) {
         std::lock_guard<std::mutex> resourceLock(channel.resourceMutex);
         if (!handle || !channel.memory
             || !channel.acquisitionStarted.exchange(false, std::memory_order_acq_rel))
         {
             return FG_OK;
         }
-        return Fg_stopAcquireEx(handle, static_cast<int>(channel.index), channel.memory, 0);
+        const int result =
+            Fg_stopAcquireEx(handle, static_cast<int>(channel.index), channel.memory, 0);
+        if (result != FG_OK && !dmaCodeIsNormal(result))
+        {
+            // Recorded on the channel while the lock is held, before the
+            // collector hears about it: finishChannel must never free memory
+            // of a DMA that did not stop, even when it runs from another
+            // thread while this one is between the call and its report.
+            channel.dmaStopFailed = true;
+        }
+        return result;
     };
-    // FG_TRANSFER_NOT_ACTIVE ("Transmission was not started", basler_fg.h
-    // Fg_stopAcquireEx) is the already-stopped case and stays unreported.
-    callbacks.dmaCodeIsNormal = [](const int code) { return code == FG_TRANSFER_NOT_ACTIVE; };
     callbacks.dmaErrorText = [](const int code) {
         return safeString(Fg_getErrorDescription(nullptr, code));
     };
 
     const std::size_t failuresBefore = _stopFailures.size();
     // Documented order: stop the camera stream, then the frame grabber DMA.
-    // Both steps run even when the one before failed.
-    FramegrabberStopSequence::stopChannel(channel.index, callbacks, _stopFailures);
+    // Both steps run even when the one before failed. stopMutex serializes the
+    // whole sequence per channel: a second thread that finds an exchange
+    // guard already taken waits here instead of continuing into the next
+    // step while the first thread is still inside a vendor call.
+    {
+        std::lock_guard<std::mutex> stopLock(channel.stopMutex);
+        FramegrabberStopSequence::stopChannel(channel.index, callbacks, _stopFailures);
+    }
     for (const auto& failure : _stopFailures.failuresSince(failuresBefore))
     {
         log("DMA(" + std::to_string(failure.dmaIndex) + ") " + failure.call + " failed: "

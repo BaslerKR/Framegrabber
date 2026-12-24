@@ -1,7 +1,10 @@
 #include "FramegrabberStopSequence.h"
 
+#include <condition_variable>
 #include <cstdio>
+#include <mutex>
 #include <string>
+#include <thread>
 
 namespace
 {
@@ -205,6 +208,63 @@ int main()
         Collector collector;
         stopChannel(0, fixture.callbacks(), collector);
         expect(collector.size() == 1, "an unknown physical port keeps the stop error");
+    }
+
+    {
+        // Race: the first thread is between the failed DMA stop and its
+        // collector record while a second thread decides keep-or-free. The
+        // decision lives on the channel (set under its lock inside the stop
+        // callback), so it must already say "keep" while the collector is
+        // still empty. Reading the collector instead would free the memory.
+        struct Channel
+        {
+            std::mutex mutex;
+            bool dmaStopFailed = false;
+        };
+        Channel channel;
+        Collector collector;
+        std::mutex gateMutex;
+        std::condition_variable gateCv;
+        bool dmaPaused = false;
+        bool releaseDma = false;
+        Callbacks callbacks;
+        callbacks.stopCamera = [](const unsigned int) { return 0; };
+        callbacks.stopDma = [&](const unsigned int) {
+            {
+                std::lock_guard<std::mutex> lock(channel.mutex);
+                channel.dmaStopFailed = true;
+            }
+            {
+                std::unique_lock<std::mutex> lock(gateMutex);
+                dmaPaused = true;
+                gateCv.notify_all();
+                gateCv.wait(lock, [&] { return releaseDma; });
+            }
+            return kDmaFailure;
+        };
+        callbacks.dmaCodeIsNormal = [](const int code) { return code == kNotStarted; };
+        callbacks.dmaErrorText = [](const int code) {
+            return "dma error " + std::to_string(code);
+        };
+        std::thread first([&] { stopChannel(0, callbacks, collector); });
+        {
+            std::unique_lock<std::mutex> lock(gateMutex);
+            gateCv.wait(lock, [&] { return dmaPaused; });
+        }
+        expect(collector.size() == 0, "collector is still empty while the first thread pauses before reporting");
+        bool keep = false;
+        {
+            std::lock_guard<std::mutex> lock(channel.mutex);
+            keep = shouldKeepDmaMemory(channel.dmaStopFailed);
+        }
+        expect(keep, "keep-or-free decision sees the failure before the collector report");
+        {
+            std::lock_guard<std::mutex> lock(gateMutex);
+            releaseDma = true;
+        }
+        gateCv.notify_all();
+        first.join();
+        expect(collector.take().size() == 1, "the paused failure is reported once after release");
     }
 
     if (failures != 0)

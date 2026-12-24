@@ -54,19 +54,6 @@ public:
         return taken;
     }
 
-    [[nodiscard]] bool hasDmaFailure(const unsigned int dmaIndex) const
-    {
-        std::lock_guard<std::mutex> lock(_mutex);
-        for (const auto& failure : _failures)
-        {
-            if (failure.dmaIndex == dmaIndex && failure.call == "Fg_stopAcquireEx")
-            {
-                return true;
-            }
-        }
-        return false;
-    }
-
     [[nodiscard]] std::size_t size() const
     {
         std::lock_guard<std::mutex> lock(_mutex);
@@ -185,6 +172,18 @@ inline void stopChannel(const unsigned int dmaIndex, const Callbacks& callbacks,
 {
     stopCameraStep(dmaIndex, callbacks, collector);
     stopDmaStep(dmaIndex, callbacks, collector);
+}
+
+/**
+ * @brief Whether DMA memory must be kept instead of freed, decided on the
+ *        channel itself (under its resource lock) at stop time. The collector
+ *        only reports; it must never be the source of this decision, because
+ *        a second thread can reach the decision while the first thread is
+ *        between the failed vendor call and its collector record.
+ */
+inline bool shouldKeepDmaMemory(const bool dmaStopFailed)
+{
+    return dmaStopFailed;
 }
 
 [[nodiscard]] inline std::string formatFailures(const std::vector<Failure>& failures)
