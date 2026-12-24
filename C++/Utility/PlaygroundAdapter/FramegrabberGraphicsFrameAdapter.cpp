@@ -287,6 +287,7 @@ FrameBuildOutcome buildFrame(
     if (descriptor.captureFacts.frameId)
     {
         metadata.frameId = std::to_string(*descriptor.captureFacts.frameId);
+        metadata.frameIndex = *descriptor.captureFacts.frameId;
     }
     if (descriptor.captureFacts.imageTag)
     {

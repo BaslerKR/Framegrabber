@@ -131,9 +131,7 @@ int main()
         const auto* const exposure =
             resource->descriptor.capture.attributes.find(GraphicsAttributeName::ExposureTime);
         assert(exposure != nullptr && exposure->real == 250.5 && exposure->unit == "us");
-        // The frame index stays unset; the SDK numbers each source when delivering.
-        assert(built.frame->metadata().frameIndex == decltype(built.frame->metadata().frameIndex){});
-        assert(built.frame->metadata().frameId == "123");
+        assert(built.frame->metadata().frameId == "123" && built.frame->metadata().frameIndex == std::uint64_t{123});
         const auto* const tag = built.frame->metadata().attributes.find("framegrabber.imageTag");
         assert(tag != nullptr && tag->integer == 7);
         const auto* const sequence = built.frame->metadata().attributes.find("framegrabber.captureSequence");
@@ -148,7 +146,7 @@ int main()
         assert(image.isValid() && image.pixels.size() == 4U);
         assert(image.data()[2] == 3U && image.data()[3] == 0U);
         // No capture facts were sampled: nothing is invented.
-        assert(built.frame->metadata().frameId.empty());
+        assert(built.frame->metadata().frameId.empty() && !built.frame->metadata().frameIndex);
         assert(built.frame->firstImage()->descriptor.capture.time.clock == GraphicsClock::None);
         assert(built.frame->firstImage()->descriptor.capture.camera.model.empty());
         assert(built.frame->firstImage()->descriptor.capture.attributes.empty());
