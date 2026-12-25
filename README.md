@@ -146,6 +146,7 @@ Acquisition uses `Fg_AcquireEx(..., ACQ_STANDARD, ...)` with `setDMABufferCount(
 - A frame whose owned pool buffer is still retained by a consumer is dropped before the copy and counted as `poolExhausted`.
 - A custom frame-storage callback that throws or returns empty drops that frame and increments `poolExhausted`; the exception does not terminate the acquisition worker.
 - `acquisitionStatistics()` reports `delivered`, `skipped`, `overwritten`, `rejected` (missing image pointer or a transfer with zero bytes), `poolExhausted` and the per-reason fitted `anomalies` for each DMA during and after a run.
+- With the buffers of the consumer (`Fg_AddMem`, `ACQ_BLOCK`) frames arrive in order and nothing is overwritten. While every buffer is in use the board drops the images that arrive. Its picture numbers do not show them, so they are counted as `skipped` from the gap in `FG_IMAGE_NUMBER` when the next frame arrives.
 - A wait result other than the short wait timeout (for example `FG_TRANSFER_NOT_ACTIVE` after the driver's `FG_TIMEOUT`) ends that DMA worker.
 
 Stopping follows the SDK order: the CXP camera stream (`Sgc_stopAcquisition`) stops first, then the DMA (`Fg_stopAcquireEx`). After that the buffers are freed (`Fg_FreeMemEx`). A failed stop step is collected per run, logged, and reported once by `stop()` after the cleanup finishes; the Playground plugin throws it from its stop after a Single as well. Buffer memory whose DMA did not stop is kept and released before the next start instead of being freed while the board may still write to it.

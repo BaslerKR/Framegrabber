@@ -81,8 +81,8 @@ public:
 
     /**
      * @brief Counts per-DMA outcomes of the current or most recent acquisition run.
-     * @note `skipped` frames were never read because a newer frame was already complete
-     *       (ACQ_STANDARD delivers the newest frame). `overwritten` frames were copied but
+     * @note `skipped` frames were never read: a newer frame was already complete (ACQ_STANDARD delivers the
+     *       newest frame), or every buffer of the consumer was in use when they arrived. `overwritten` frames were copied but
      *       dropped because the driver may have reused their buffer during the copy.
      */
     struct ChannelStatistics

@@ -2435,6 +2435,15 @@ void Framegrabber::startChannel(const unsigned int dmaIndex, const std::size_t f
                     "Check that the board is seated and powered, then search for devices again.";
 
                 frameindex_t lastPicture = 0;
+                // The number the board gave an image; it counts images that found no free buffer as well.
+                const auto imageNumberOf = [&](const frameindex_t picture) -> std::optional<std::uint64_t> {
+                    frameindex_t number = 0;
+                    if (Fg_getParameterEx(handle, FG_IMAGE_NUMBER, &number, static_cast<int>(dmaIndex),
+                                          channelPtr->memory, picture) != FG_OK || number < 0)
+                        return std::nullopt;
+                    return static_cast<std::uint64_t>(number);
+                };
+                std::optional<std::uint64_t> lastImageNumber;
                 std::size_t delivered = 0;
                 bool zeroBytesWarningLogged = false;
                 bool storageWarningLogged = false;
@@ -2538,7 +2547,18 @@ void Framegrabber::startChannel(const unsigned int dmaIndex, const std::size_t f
                     }
                     watch.frameArrived(Watch::Clock::now());
 
-                    if (picture > nextPicture)
+                    const auto imageNumber = managedMode ? imageNumberOf(picture) : std::nullopt;
+                    if (usingFixedBuffers)
+                    {
+                        // While every buffer is blocked the board drops images without giving them a picture number.
+                        if (imageNumber && lastImageNumber && *imageNumber > *lastImageNumber + 1U)
+                        {
+                            channelPtr->skipped.fetch_add(*imageNumber - *lastImageNumber - 1U,
+                                                          std::memory_order_relaxed);
+                        }
+                        lastImageNumber = imageNumber;
+                    }
+                    else if (picture > nextPicture)
                     {
                         // ACQ_STANDARD returns the newest frame; older frames are skipped.
                         channelPtr->skipped.fetch_add(
@@ -2641,13 +2661,7 @@ void Framegrabber::startChannel(const unsigned int dmaIndex, const std::size_t f
                         }
                         descriptor.captureFacts.timestampFrequency = timestampFrequency;
                         {
-                            frameindex_t imageNumber = 0;
-                            if (Fg_getParameterEx(handle, FG_IMAGE_NUMBER, &imageNumber,
-                                    static_cast<int>(dmaIndex), channelPtr->memory,
-                                    picture) == FG_OK && imageNumber >= 0) {
-                                descriptor.captureFacts.frameId =
-                                    static_cast<std::uint64_t>(imageNumber);
-                            }
+                            descriptor.captureFacts.frameId = imageNumber;
                             unsigned int imageTag = 0;
                             if (Fg_getParameterEx(handle, FG_IMAGE_TAG, &imageTag,
                                     static_cast<int>(dmaIndex), channelPtr->memory,
@@ -2785,13 +2799,7 @@ void Framegrabber::startChannel(const unsigned int dmaIndex, const std::size_t f
                         // number the transaction copies; failed or unavailable queries leave the
                         // optional fact absent instead of synthesizing zero.
                         {
-                            frameindex_t imageNumber = 0;
-                            if (Fg_getParameterEx(handle, FG_IMAGE_NUMBER, &imageNumber,
-                                    static_cast<int>(dmaIndex), channelPtr->memory,
-                                    picture) == FG_OK && imageNumber >= 0) {
-                                descriptor.captureFacts.frameId =
-                                    static_cast<std::uint64_t>(imageNumber);
-                            }
+                            descriptor.captureFacts.frameId = imageNumber;
                             unsigned int imageTag = 0;
                             if (Fg_getParameterEx(handle, FG_IMAGE_TAG, &imageTag,
                                     static_cast<int>(dmaIndex), channelPtr->memory,

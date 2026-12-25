@@ -11,6 +11,7 @@
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <thread>
 #include <vector>
@@ -183,6 +184,7 @@ int main()
         return FramegrabberDetail::CaptureTransactionOutcome::Delivered;
     };
 
+    FramegrabberDetail::FixedBufferHooks holding = hooks;
     FramegrabberDetail::CaptureTransactionAccess::setFixedBufferHooks(*board, std::move(hooks));
     board->grab(0);
     {
@@ -262,10 +264,73 @@ int main()
         return 7;
     }
     board->deregisterGrabCallback(cbId);
+
+    // 3. Images that arrive while the consumer holds every buffer are lost, and the statistics say how many.
+    std::vector<std::size_t> held;
+    std::optional<std::uint64_t> lastNumber;
+    std::uint64_t missing = 0;
+    std::size_t numbered = 0;
+    bool holdAll = true;
+    negotiatedCount = 0;
+    holding.deliver = [&](const FramegrabberDetail::CaptureFrameDescriptor& descriptor, const std::shared_ptr<void>&,
+                          const std::size_t bufferIndex, std::size_t, FramegrabberDetail::FrameAnomalies&,
+                          bool& deliveredOut) {
+        std::function<void(std::size_t)> toReuse;
+        {
+            std::lock_guard<std::mutex> lock(fixedMu);
+            const auto number = descriptor.captureFacts.frameId;
+            if (number)
+            {
+                ++numbered;
+                if (lastNumber) missing += *number - *lastNumber - 1U;
+                lastNumber = number;
+            }
+            if (holdAll) held.push_back(bufferIndex);
+            else toReuse = fixedReuse;
+        }
+        fixedCv.notify_all();
+        deliveredOut = true;
+        if (toReuse) toReuse(bufferIndex);
+        return FramegrabberDetail::CaptureTransactionOutcome::Delivered;
+    };
+    FramegrabberDetail::CaptureTransactionAccess::setFixedBufferHooks(*board, std::move(holding));
+    constexpr std::size_t lossFrames = 64U;
+    board->grab(lossFrames);
+    {
+        std::unique_lock<std::mutex> lock(fixedMu);
+        if (!fixedCv.wait_for(lock, 60s, [&] { return negotiatedCount != 0 && held.size() == negotiatedCount; }))
+        {
+            std::cerr << "The consumer never held every buffer: held=" << held.size() << "\n";
+            lock.unlock();
+            board->stop();
+            return 9;
+        }
+    }
+    // The applet makes images at its own rate, whatever the speed of this computer.
+    std::this_thread::sleep_for(500ms);
+    std::vector<std::size_t> toRelease;
+    std::function<void(std::size_t)> release;
+    {
+        std::lock_guard<std::mutex> lock(fixedMu);
+        holdAll = false;
+        toRelease.swap(held);
+        release = fixedReuse;
+    }
+    for (const std::size_t index : toRelease) release(index);
+    const bool lossRunEnded = waitForStop(*board);
+    const auto statistics = board->acquisitionStatistics();
+    const std::uint64_t skipped = statistics.empty() ? 0U : statistics.front().skipped;
+    if (!lossRunEnded || numbered != lossFrames || missing == 0U || skipped != missing)
+    {
+        std::cerr << "Lost images are not counted: ended=" << lossRunEnded << " numbered=" << numbered
+                  << " missing=" << missing << " skipped=" << skipped << "\n";
+        return 10;
+    }
+    FramegrabberDetail::CaptureTransactionAccess::clearFixedBufferHooks(*board);
     board->close();
 
     std::cout << "Fixed-buffer ACQ_BLOCK/FG_UNBLOCK hardware test passed on " << boards.front().displayName()
               << " (" << negotiatedCount << "x" << negotiatedBytes << " bytes, delivered=" << fixedDelivered
-              << ", unblockedReused=" << heldReusedAfterUnblock << ", managedFollowUp=3).\n";
+              << ", unblockedReused=" << heldReusedAfterUnblock << ", managedFollowUp=3, lostWhileHeld=" << skipped << ").\n";
     return 0;
 }
