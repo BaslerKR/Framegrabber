@@ -107,7 +107,6 @@ struct FixedBufferAllocation
 /** @brief Optional zero-copy fixed-buffer hooks for managed capture mode (ACQ_BLOCK + FG_UNBLOCK). */
 struct FixedBufferHooks
 {
-    std::function<bool(Framegrabber::PixelFormat format, int width, int height)> eligible;
     std::function<FixedBufferAllocation(
         unsigned int dmaIndex,
         std::size_t bytes,

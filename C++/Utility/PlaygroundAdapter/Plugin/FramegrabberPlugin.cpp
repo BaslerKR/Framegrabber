@@ -383,9 +383,7 @@ protected:
                                FramegrabberDetail::CaptureCopyGate& gate) { return captureFrame(descriptor, gate); });
 
         FramegrabberDetail::FixedBufferHooks fixedHooks;
-        // Point C: every format uses the single frameBuffers + frameBuilder(buffers, i) path.
-        // Direct formats stay zero-copy in place; packed/fitted formats copy once via GraphicsFrameBuilder fallback.
-        fixedHooks.eligible = [](Framegrabber::PixelFormat, int, int) { return true; };
+        // Every format takes this path; the builder copies once what cannot stay in place.
         fixedHooks.acquire = [this](const unsigned int dmaIndex, const std::size_t bytes,
                                     const std::size_t minCount, std::function<void(std::size_t)> reuse) {
             FramegrabberDetail::FixedBufferAllocation alloc;

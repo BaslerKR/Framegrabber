@@ -2201,7 +2201,6 @@ void Framegrabber::startChannel(const unsigned int dmaIndex, const std::size_t f
     std::size_t activeBufferCount = bufferCount;
 
     if (fixedHooks && fixedHooks->acquire && fixedHooks->deliver
-        && (!fixedHooks->eligible || fixedHooks->eligible(pixelFormat, width, height))
         && frameBytes <= (std::numeric_limits<std::size_t>::max)() - 3U)
     {
         // Basler FramegrabberSDK requires per-buffer size divisible by 4 without remainder (-7080 otherwise).

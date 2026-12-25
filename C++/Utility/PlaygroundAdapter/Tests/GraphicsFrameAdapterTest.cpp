@@ -312,7 +312,7 @@ int main()
         assert(image.pixels[0] == 0x11U && image.pixels[5] == 0x04U);
         assert(image.pixels[6] == 0x00U && image.pixels[7] == 0x00U); // Short-payload tail cleared!
 
-        // Point C: Packed / non-direct format on the SAME fixed-buffer builder succeeds cleanly via fallback.
+        // A packed / non-direct format on the SAME fixed-buffer builder succeeds cleanly via fallback.
         class FixedTestSource final : public GraphicsFrameContextSource
         {
         public:
@@ -374,7 +374,7 @@ int main()
         assert(packedFrame);
         const GraphicsImage& packedImg = packedFrame.value().firstImage()->payload;
         assert(packedImg.pixelFormat == GraphicsImagePixelFormat::Mono10Packed);
-        assert(packedImg.pixels.data() != packedSource.data()); // Point B fallback into ordinary memory!
+        assert(packedImg.pixels.data() != packedSource.data()); // Converted into ordinary frame memory.
         assert(packedImg.pixels[0] == 0x30U && packedImg.pixels[9] == 0x39U);
     }
 }

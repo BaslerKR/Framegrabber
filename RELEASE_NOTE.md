@@ -1,5 +1,7 @@
 ## Unreleased
 
+- Let the frame grabber write images straight into Playground's frame memory, so an image that needs no conversion is not copied any more. The frames arrive in order, and a buffer is not written again while its frame is in use.
+
 - Give each frame the number of the frame grabber instead of a number counted by Playground.
 
 - End a capture whose hardware went away. A pulled camera cable used to look like a long wait and Live went on silently. While no image arrives the camera and the board are now asked, reading only, whether they are still there: a lost camera fails the capture with a reason and a lost board reports the device as lost. A camera that answers never ends a wait for a trigger.
