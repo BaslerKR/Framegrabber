@@ -1,7 +1,9 @@
 #include "FramegrabberGraphicsFrameAdapter.h"
 
 #include <algorithm>
+#include <cstring>
 #include <limits>
+#include <optional>
 
 namespace
 {
@@ -340,48 +342,82 @@ FrameBuildOutcome buildFixedFrame(
     void* const bufferData,
     const std::size_t bufferBytes,
     const std::size_t readableBytes,
-    FramegrabberDetail::FrameAnomalies* const /*anomalies*/,
+    FramegrabberDetail::FrameAnomalies* const anomalies,
     std::string* const failureReason)
 {
-    if (!bufferData || bufferBytes == 0U || readableBytes == 0U
-        || !supportsDirectFixedBuffer(descriptor.pixelFormat, descriptor.width, descriptor.height))
+    if (!bufferData || bufferBytes == 0U || readableBytes == 0U)
     {
-        if (failureReason) *failureReason = "The DMA frame does not match the fixed buffer layout.";
+        if (failureReason) *failureReason = "The DMA frame has no usable image bytes.";
         return FrameBuildOutcome::Unusable;
     }
 
-    const GraphicsImagePixelFormat format = ::graphicsPixelFormat(descriptor.pixelFormat);
-    const std::size_t minimumRow = GraphicsImageValidation::minimumRowBytes(format, descriptor.width);
-    const std::size_t stride = descriptor.stride > 0 ? static_cast<std::size_t>(descriptor.stride) : minimumRow;
-    if (minimumRow == 0U || stride < minimumRow
-        || !layoutAddressable(stride, static_cast<std::size_t>(descriptor.height)))
+    // Fast direct in-place path: unconverted formats whose rows fit cleanly in the DMA fixed buffer
+    // stay in place (zero copy) with short-payload tail and row padding cleared by GraphicsFrameBuilder.
+    bool placedDirect = false;
+    std::optional<GraphicsFrameBuilder::Image> imageHandle;
+    if (supportsDirectFixedBuffer(descriptor.pixelFormat, descriptor.width, descriptor.height))
     {
-        if (failureReason) *failureReason = "The DMA frame stride does not match the fixed buffer layout.";
-        return FrameBuildOutcome::Unusable;
-    }
-    const std::size_t layoutBytes = stride * static_cast<std::size_t>(descriptor.height);
-    if (layoutBytes > bufferBytes)
-    {
-        if (failureReason) *failureReason = "The DMA frame layout exceeds the fixed buffer size.";
-        return FrameBuildOutcome::Unusable;
+        const GraphicsImagePixelFormat format = ::graphicsPixelFormat(descriptor.pixelFormat);
+        const std::size_t minimumRow = GraphicsImageValidation::minimumRowBytes(format, descriptor.width);
+        const std::size_t stride = descriptor.stride > 0 ? static_cast<std::size_t>(descriptor.stride) : minimumRow;
+        if (minimumRow != 0U && stride >= minimumRow
+            && layoutAddressable(stride, static_cast<std::size_t>(descriptor.height)))
+        {
+            const std::size_t layoutBytes = stride * static_cast<std::size_t>(descriptor.height);
+            if (layoutBytes <= bufferBytes)
+            {
+                GraphicsImageSource source;
+                source.data = bufferData;
+                source.width = descriptor.width;
+                source.height = descriptor.height;
+                source.format = format;
+                source.stride = static_cast<int>(stride);
+                source.bytes = (std::min)(readableBytes, layoutBytes);
+                source.conversion = GraphicsImageConversion::Copy;
+                if (format == GraphicsImagePixelFormat::Mono16
+                    && descriptor.bitsPerPixel > 8 && descriptor.bitsPerPixel < 16)
+                {
+                    source.significantBits = static_cast<std::uint8_t>(descriptor.bitsPerPixel);
+                }
+                imageHandle.emplace(builder.addImage("image", source, "Image"));
+                placedDirect = true;
+            }
+        }
     }
 
-    GraphicsImageSource source;
-    source.data = bufferData;
-    source.width = descriptor.width;
-    source.height = descriptor.height;
-    source.format = format;
-    source.stride = static_cast<int>(stride);
-    // Exact DMA bytes written; GraphicsFrameBuilder clears any short-payload tail and row padding.
-    source.bytes = (std::min)(readableBytes, layoutBytes);
-    source.conversion = GraphicsImageConversion::Copy;
-    if (format == GraphicsImagePixelFormat::Mono16
-        && descriptor.bitsPerPixel > 8 && descriptor.bitsPerPixel < 16)
+    if (!placedDirect)
     {
-        source.significantBits = static_cast<std::uint8_t>(descriptor.bitsPerPixel);
+        // Fitted/packed/non-direct format on the same fixed-buffer builder: GraphicsFrameBuilder
+        // places it into ordinary frame memory with one copy and Playground still returns the DMA buffer.
+        FramegrabberDetail::CaptureFrameDescriptor effective = descriptor;
+        effective.size = (std::min)(readableBytes, bufferBytes);
+        const auto fit = fitImage(effective, anomalies);
+        if (!fit)
+        {
+            if (failureReason) *failureReason = "The DMA frame has no usable image layout.";
+            return FrameBuildOutcome::Unusable;
+        }
+        imageHandle.emplace(builder.addImage("image", fit->width, fit->height, fit->format, "Image"));
+        std::uint8_t* const destination = imageHandle->data();
+        if (!destination) return FrameBuildOutcome::StorageRefused;
+        const auto* const sourceBytes = static_cast<const std::uint8_t*>(bufferData);
+        const std::size_t destStride = static_cast<std::size_t>((*imageHandle)->stride);
+        const std::size_t rows = static_cast<std::size_t>((*imageHandle)->height);
+        const std::size_t srcStride = fit->sourceStride;
+        const std::size_t available = (std::min)(readableBytes, bufferBytes);
+        for (std::size_t row = 0U; row < rows; ++row)
+        {
+            std::uint8_t* const dstRow = destination + row * destStride;
+            const std::size_t srcOffset = row * srcStride;
+            const std::size_t rowAvail = srcOffset < available
+                ? (std::min)(srcStride, available - srcOffset) : 0U;
+            const std::size_t copyBytes = (std::min)(destStride, rowAvail);
+            if (copyBytes != 0U) std::memcpy(dstRow, sourceBytes + srcOffset, copyBytes);
+            if (copyBytes < destStride) std::memset(dstRow + copyBytes, 0, destStride - copyBytes);
+        }
     }
 
-    auto image = builder.addImage("image", source, "Image");
+    auto& image = *imageHandle;
     image->bitsPerPixel = descriptor.bitsPerPixel;
     image->sourceFormat = descriptor.fgFormat;
     image->bitAlignment = ::graphicsBitAlignment(descriptor.bitAlignment);

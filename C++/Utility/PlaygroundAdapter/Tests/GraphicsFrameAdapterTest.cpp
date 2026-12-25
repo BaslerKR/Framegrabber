@@ -311,5 +311,70 @@ int main()
         assert(image.pixels.data() == reserved); // Zero-copy: exact buffer pointer.
         assert(image.pixels[0] == 0x11U && image.pixels[5] == 0x04U);
         assert(image.pixels[6] == 0x00U && image.pixels[7] == 0x00U); // Short-payload tail cleared!
+
+        // Point C: Packed / non-direct format on the SAME fixed-buffer builder succeeds cleanly via fallback.
+        class FixedTestSource final : public GraphicsFrameContextSource
+        {
+        public:
+            explicit FixedTestSource(std::size_t cap) : m_storage(cap, 0xEEU), m_alloc(std::make_shared<Alloc>(m_storage.data(), cap)) {}
+            std::uint8_t* data() noexcept { return m_storage.data(); }
+            std::size_t size() const noexcept { return m_storage.size(); }
+        private:
+            class Ref final : public graphics_frame_detail::GraphicsAllocation
+            {
+            public:
+                Ref(std::byte* p, std::size_t n) noexcept
+                    : GraphicsAllocation(p, n, graphics_frame_detail::GraphicsAllocationOrigin::Managed, 0U,
+                                         graphics_frame_detail::GraphicsAllocationState::Writable) {}
+                void destroy() noexcept override { delete this; }
+            };
+            class Alloc final : public graphics_frame_detail::GraphicsFrameAllocator
+            {
+            public:
+                Alloc(std::uint8_t* p, std::size_t n) noexcept : m_p(p), m_n(n) {}
+                GraphicsResult<graphics_frame_detail::GraphicsAllocationSlice> allocate(std::size_t b, std::size_t) noexcept override
+                {
+                    if (b > m_n) return GraphicsFrameError::Capacity;
+                    return graphics_frame_detail::GraphicsAllocationSlice{
+                        graphics_frame_detail::GraphicsAllocationRef::adoptNew(new Ref(reinterpret_cast<std::byte*>(m_p), m_n)), 0U, b};
+                }
+                std::uint8_t* m_p;
+                std::size_t m_n;
+            };
+            GraphicsResult<graphics_frame_detail::GraphicsFrameContext> beginFrame(std::size_t b) noexcept override
+            {
+                return b <= m_storage.size()
+                    ? GraphicsResult<graphics_frame_detail::GraphicsFrameContext>(graphics_frame_detail::GraphicsFrameContext(m_alloc, m_pool))
+                    : GraphicsResult<graphics_frame_detail::GraphicsFrameContext>(GraphicsFrameError::Capacity);
+            }
+            std::shared_ptr<graphics_frame_detail::GraphicsFrameContentPool> contentPool() const noexcept override { return m_pool; }
+            std::size_t fixedBufferBytes() const noexcept override { return m_storage.size(); }
+            std::vector<std::uint8_t> m_storage;
+            std::shared_ptr<Alloc> m_alloc;
+            std::shared_ptr<graphics_frame_detail::GraphicsFrameContentPool> m_pool = graphics_frame_detail::GraphicsFrameContentPool::create(4U);
+        };
+        FixedTestSource packedSource(64U);
+        for (std::size_t i = 0U; i < 10U; ++i) packedSource.data()[i] = static_cast<std::uint8_t>(0x30U + i);
+        FramegrabberDetail::CaptureFrameDescriptor packedDesc;
+        packedDesc.size = 10U;
+        packedDesc.width = 4;
+        packedDesc.height = 2;
+        packedDesc.stride = 5;
+        packedDesc.bitsPerPixel = 10;
+        packedDesc.bytesPerPixel = 2;
+        packedDesc.fgFormat = 10;
+        packedDesc.pixelFormat = Framegrabber::PixelFormat::Mono10Packed;
+        packedDesc.bitAlignment = Framegrabber::BitAlignment::Packed;
+        packedDesc.frameSeq = 43U;
+        GraphicsFrameBuilder packedBuilder(packedSource);
+        const auto packedOutcome = buildFixedFrame(
+            packedBuilder, packedDesc, packedSource.data(), packedSource.size(), 10U, nullptr, &reason);
+        assert(packedOutcome == BuildOutcome::Built);
+        const auto packedFrame = packedBuilder.publish();
+        assert(packedFrame);
+        const GraphicsImage& packedImg = packedFrame.value().firstImage()->payload;
+        assert(packedImg.pixelFormat == GraphicsImagePixelFormat::Mono10Packed);
+        assert(packedImg.pixels.data() != packedSource.data()); // Point B fallback into ordinary memory!
+        assert(packedImg.pixels[0] == 0x30U && packedImg.pixels[9] == 0x39U);
     }
 }

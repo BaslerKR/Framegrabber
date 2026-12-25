@@ -383,15 +383,14 @@ protected:
                                FramegrabberDetail::CaptureCopyGate& gate) { return captureFrame(descriptor, gate); });
 
         FramegrabberDetail::FixedBufferHooks fixedHooks;
-        fixedHooks.eligible = [](const Framegrabber::PixelFormat format, const int width, const int height) {
-            return FramegrabberGraphicsFrameAdapter::supportsDirectFixedBuffer(format, width, height);
-        };
+        // Point C: every format uses the single frameBuffers + frameBuilder(buffers, i, dmaIndex) path.
+        // Direct formats stay zero-copy in place; packed/fitted formats copy once via GraphicsFrameBuilder fallback.
+        fixedHooks.eligible = [](Framegrabber::PixelFormat, int, int) { return true; };
         fixedHooks.acquire = [this](const unsigned int dmaIndex, const std::size_t bytes,
                                     const std::size_t minCount, std::function<void(std::size_t)> reuse) {
             FramegrabberDetail::FixedBufferAllocation alloc;
             auto owned = std::make_shared<playground::FrameBuffers>(
                 frameBuffers(bytes, minCount, std::move(reuse), dmaIndex));
-            if (!*owned) return alloc;
             alloc.bytes = owned->bytes();
             alloc.buffers.reserve(owned->size());
             for (std::size_t i = 0U; i < owned->size(); ++i) alloc.buffers.push_back(owned->data(i));
