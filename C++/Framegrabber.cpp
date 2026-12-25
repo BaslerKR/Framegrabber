@@ -2129,14 +2129,6 @@ void Framegrabber::startChannel(const unsigned int dmaIndex, const std::size_t f
                 + ".");
     }
 
-    std::int64_t bitAlignmentValue = FG_RIGHT_ALIGNED;
-    const bool hasBitAlignment = readIntegerParameter(FG_BITALIGNMENT, bitAlignmentValue);
-    const BitAlignment bitAlignment = !hasBitAlignment
-        ? BitAlignment::Packed
-        : bitAlignmentValue == FG_LEFT_ALIGNED
-            ? BitAlignment::MostSignificant
-            : BitAlignment::LeastSignificant;
-
     const PixelFormat pixelFormat = toPixelFormat(sdkFormat);
     const int sdkPixelBits = Fg_getBitsPerPixel(sdkFormat);
     const int reportedPixelBits = sdkPixelBits > 0
@@ -2145,7 +2137,6 @@ void Framegrabber::startChannel(const unsigned int dmaIndex, const std::size_t f
     // A format without a known depth is never refused: buffers are sized as raw bytes (one byte
     // per pixel) and the frames are delivered with the SDK format code for the consumer to fit.
     const int pixelBits = reportedPixelBits > 0 ? reportedPixelBits : 8;
-    const int pixelBytes = (pixelBits + 7) / 8;
     if (reportedPixelBits <= 0)
     {
         log("DMA(" + std::to_string(dmaIndex) + ") has no known pixel layout for FG_FORMAT="
@@ -2160,14 +2151,10 @@ void Framegrabber::startChannel(const unsigned int dmaIndex, const std::size_t f
         return;
     }
 
-    if (static_cast<std::size_t>(width)
-        > (std::numeric_limits<std::size_t>::max)() / static_cast<std::size_t>(pixelBytes))
-    {
-        log("DMA(" + std::to_string(dmaIndex) + ") image row size overflows address space.", true);
-        return;
-    }
-    const std::size_t rowBytes = static_cast<std::size_t>(width)
-                                 * static_cast<std::size_t>(pixelBytes);
+    // Pixels follow each other without gaps, whatever their depth is. Applets accept only widths whose
+    // rows end at a byte.
+    const std::uint64_t rowBits = static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(pixelBits);
+    const auto rowBytes = static_cast<std::size_t>((rowBits + 7U) / 8U);
     if (rowBytes > static_cast<std::size_t>((std::numeric_limits<int>::max)()))
     {
         log("DMA(" + std::to_string(dmaIndex) + ") image row size exceeds the supported stride range.", true);
@@ -2379,7 +2366,7 @@ void Framegrabber::startChannel(const unsigned int dmaIndex, const std::size_t f
     {
         channelPtr->thread = std::thread(
             [this, channelPtr, handle, frames, width, height, sdkFormat, pixelFormat, pixelBits,
-             reportedPixelBits, pixelBytes, bitAlignment, frameBytes,
+             reportedPixelBits, frameBytes,
              bufferCount = activeBufferCount, managedMode, usingFixedBuffers, fixedState, fixedHooks]
             {
                 const unsigned int dmaIndex = channelPtr->index;
@@ -2648,10 +2635,8 @@ void Framegrabber::startChannel(const unsigned int dmaIndex, const std::size_t f
                         descriptor.height = height;
                         descriptor.stride = static_cast<int>(payloadStride);
                         descriptor.bitsPerPixel = reportedPixelBits;
-                        descriptor.bytesPerPixel = pixelBytes;
                         descriptor.fgFormat = sdkFormat;
                         descriptor.pixelFormat = pixelFormat;
-                        descriptor.bitAlignment = bitAlignment;
                         descriptor.dmaIndex = dmaIndex;
                         descriptor.frameSeq = frameSeq;
                         descriptor.camera = cameraFacts;
@@ -2782,10 +2767,8 @@ void Framegrabber::startChannel(const unsigned int dmaIndex, const std::size_t f
                         descriptor.height = height;
                         descriptor.stride = static_cast<int>(payloadStride);
                         descriptor.bitsPerPixel = reportedPixelBits;
-                        descriptor.bytesPerPixel = pixelBytes;
                         descriptor.fgFormat = sdkFormat;
                         descriptor.pixelFormat = pixelFormat;
-                        descriptor.bitAlignment = bitAlignment;
                         descriptor.dmaIndex = dmaIndex;
                         descriptor.frameSeq = frameSeq;
                         descriptor.camera = cameraFacts;
@@ -3011,10 +2994,8 @@ void Framegrabber::startChannel(const unsigned int dmaIndex, const std::size_t f
                     image.height = height;
                     image.stride = static_cast<int>(payloadStride);
                     image.bitsPerPixel = pixelBits;
-                    image.bytesPerPixel = pixelBytes;
                     image.fgFormat = sdkFormat;
                     image.pixelFormat = pixelFormat;
-                    image.bitAlignment = bitAlignment;
                     image.dmaIndex = dmaIndex;
                     image.frameSeq = _frameSeq.fetch_add(1, std::memory_order_acq_rel) + 1;
 
@@ -5219,11 +5200,11 @@ Framegrabber::PixelFormat Framegrabber::toPixelFormat(const int sdkFormat)
     case FG_GRAY_PLUS_PICNR:
         return PixelFormat::Mono8;
     case FG_GRAY10:
-        return PixelFormat::Mono10Packed;
+        return PixelFormat::Mono10;
     case FG_GRAY12:
-        return PixelFormat::Mono12Packed;
+        return PixelFormat::Mono12;
     case FG_GRAY14:
-        return PixelFormat::Mono14Packed;
+        return PixelFormat::Mono14;
     case FG_GRAY16:
     case FG_GRAY16_PLUS_PICNR:
         return PixelFormat::Mono16;
@@ -5240,47 +5221,47 @@ Framegrabber::PixelFormat Framegrabber::toPixelFormat(const int sdkFormat)
     case FG_RGB8:
         return PixelFormat::RGB24;
     case FG_RGB10:
-        return PixelFormat::RGB10Packed;
+        return PixelFormat::RGB10;
     case FG_RGB12:
-        return PixelFormat::RGB12Packed;
+        return PixelFormat::RGB12;
     case FG_RGB14:
-        return PixelFormat::RGB14Packed;
+        return PixelFormat::RGB14;
     case FG_RGB16:
         return PixelFormat::RGB48;
     case FG_RGBA8:
         return PixelFormat::RGBA32;
     case FG_RGBA10:
-        return PixelFormat::RGBA10Packed;
+        return PixelFormat::RGBA10;
     case FG_RGBA12:
-        return PixelFormat::RGBA12Packed;
+        return PixelFormat::RGBA12;
     case FG_RGBA14:
-        return PixelFormat::RGBA14Packed;
+        return PixelFormat::RGBA14;
     case FG_RGBA16:
         return PixelFormat::RGBA64;
     case FG_BGRA8:
         return PixelFormat::BGRA32;
     case FG_BGRA10:
-        return PixelFormat::BGRA10Packed;
+        return PixelFormat::BGRA10;
     case FG_BGRA12:
-        return PixelFormat::BGRA12Packed;
+        return PixelFormat::BGRA12;
     case FG_BGRA14:
-        return PixelFormat::BGRA14Packed;
+        return PixelFormat::BGRA14;
     case FG_BGRA16:
         return PixelFormat::BGRA64;
     case FG_COL30:
-        return PixelFormat::BGR10Packed;
+        return PixelFormat::BGR10;
     case FG_COL36:
-        return PixelFormat::BGR12Packed;
+        return PixelFormat::BGR12;
     case FG_COL42:
-        return PixelFormat::BGR14Packed;
+        return PixelFormat::BGR14;
     case FG_RGBX32:
         return PixelFormat::RGBX32;
     case FG_RGBX40:
-        return PixelFormat::RGBX10Packed;
+        return PixelFormat::RGBX10;
     case FG_RGBX48:
-        return PixelFormat::RGBX12Packed;
+        return PixelFormat::RGBX12;
     case FG_RGBX56:
-        return PixelFormat::RGBX14Packed;
+        return PixelFormat::RGBX14;
     case FG_RGBX64:
         return PixelFormat::RGBX64;
     case YUV422_8:
@@ -5377,7 +5358,7 @@ int Framegrabber::bitsPerPixel(const PixelFormat pixelFormat)
     case PixelFormat::BiColorBGRG8:
     case PixelFormat::BiColorGBGR8:
         return 8;
-    case PixelFormat::Mono10Packed:
+    case PixelFormat::Mono10:
     case PixelFormat::BayerGR10:
     case PixelFormat::BayerRG10:
     case PixelFormat::BayerGB10:
@@ -5387,7 +5368,7 @@ int Framegrabber::bitsPerPixel(const PixelFormat pixelFormat)
     case PixelFormat::BiColorBGRG10:
     case PixelFormat::BiColorGBGR10:
         return 10;
-    case PixelFormat::Mono12Packed:
+    case PixelFormat::Mono12:
     case PixelFormat::BayerGR12:
     case PixelFormat::BayerRG12:
     case PixelFormat::BayerGB12:
@@ -5397,7 +5378,7 @@ int Framegrabber::bitsPerPixel(const PixelFormat pixelFormat)
     case PixelFormat::BiColorBGRG12:
     case PixelFormat::BiColorGBGR12:
         return 12;
-    case PixelFormat::Mono14Packed:
+    case PixelFormat::Mono14:
     case PixelFormat::BayerGR14:
     case PixelFormat::BayerRG14:
     case PixelFormat::BayerGB14:
@@ -5414,34 +5395,33 @@ int Framegrabber::bitsPerPixel(const PixelFormat pixelFormat)
     case PixelFormat::RGB24:
     case PixelFormat::BGR24:
         return 24;
-    case PixelFormat::RGB30:
-    case PixelFormat::RGB10Packed:
-    case PixelFormat::BGR10Packed:
+    case PixelFormat::RGB10:
+    case PixelFormat::BGR10:
         return 30;
     case PixelFormat::Mono32:
     case PixelFormat::RGBA32:
     case PixelFormat::BGRA32:
     case PixelFormat::RGBX32:
         return 32;
-    case PixelFormat::RGB12Packed:
-    case PixelFormat::BGR12Packed:
+    case PixelFormat::RGB12:
+    case PixelFormat::BGR12:
         return 36;
-    case PixelFormat::RGBA10Packed:
-    case PixelFormat::BGRA10Packed:
-    case PixelFormat::RGBX10Packed:
+    case PixelFormat::RGBA10:
+    case PixelFormat::BGRA10:
+    case PixelFormat::RGBX10:
         return 40;
-    case PixelFormat::RGB14Packed:
-    case PixelFormat::BGR14Packed:
+    case PixelFormat::RGB14:
+    case PixelFormat::BGR14:
         return 42;
     case PixelFormat::RGB48:
     case PixelFormat::BGR48:
-    case PixelFormat::RGBA12Packed:
-    case PixelFormat::BGRA12Packed:
-    case PixelFormat::RGBX12Packed:
+    case PixelFormat::RGBA12:
+    case PixelFormat::BGRA12:
+    case PixelFormat::RGBX12:
         return 48;
-    case PixelFormat::RGBA14Packed:
-    case PixelFormat::BGRA14Packed:
-    case PixelFormat::RGBX14Packed:
+    case PixelFormat::RGBA14:
+    case PixelFormat::BGRA14:
+    case PixelFormat::RGBX14:
         return 56;
     case PixelFormat::RGBA64:
     case PixelFormat::BGRA64:

@@ -16,9 +16,9 @@ namespace
     {
     MAP_PIXEL_FORMAT(Unknown);
     MAP_PIXEL_FORMAT(Mono8);
-    MAP_PIXEL_FORMAT(Mono10Packed);
-    MAP_PIXEL_FORMAT(Mono12Packed);
-    MAP_PIXEL_FORMAT(Mono14Packed);
+    MAP_PIXEL_FORMAT(Mono10);
+    MAP_PIXEL_FORMAT(Mono12);
+    MAP_PIXEL_FORMAT(Mono14);
     MAP_PIXEL_FORMAT(Mono16);
     MAP_PIXEL_FORMAT(Mono32);
     MAP_PIXEL_FORMAT(Binary);
@@ -27,28 +27,27 @@ namespace
     MAP_PIXEL_FORMAT(YCbCr422_8);
     MAP_PIXEL_FORMAT(YCbCr422_8_CbYCrY);
     MAP_PIXEL_FORMAT(RGBA32);
-    MAP_PIXEL_FORMAT(RGB30);
     MAP_PIXEL_FORMAT(RGB48);
     MAP_PIXEL_FORMAT(BGR48);
-    MAP_PIXEL_FORMAT(RGB10Packed);
-    MAP_PIXEL_FORMAT(RGB12Packed);
-    MAP_PIXEL_FORMAT(RGB14Packed);
-    MAP_PIXEL_FORMAT(BGR10Packed);
-    MAP_PIXEL_FORMAT(BGR12Packed);
-    MAP_PIXEL_FORMAT(BGR14Packed);
-    MAP_PIXEL_FORMAT(RGBA10Packed);
-    MAP_PIXEL_FORMAT(RGBA12Packed);
-    MAP_PIXEL_FORMAT(RGBA14Packed);
+    MAP_PIXEL_FORMAT(RGB10);
+    MAP_PIXEL_FORMAT(RGB12);
+    MAP_PIXEL_FORMAT(RGB14);
+    MAP_PIXEL_FORMAT(BGR10);
+    MAP_PIXEL_FORMAT(BGR12);
+    MAP_PIXEL_FORMAT(BGR14);
+    MAP_PIXEL_FORMAT(RGBA10);
+    MAP_PIXEL_FORMAT(RGBA12);
+    MAP_PIXEL_FORMAT(RGBA14);
     MAP_PIXEL_FORMAT(RGBA64);
     MAP_PIXEL_FORMAT(BGRA32);
-    MAP_PIXEL_FORMAT(BGRA10Packed);
-    MAP_PIXEL_FORMAT(BGRA12Packed);
-    MAP_PIXEL_FORMAT(BGRA14Packed);
+    MAP_PIXEL_FORMAT(BGRA10);
+    MAP_PIXEL_FORMAT(BGRA12);
+    MAP_PIXEL_FORMAT(BGRA14);
     MAP_PIXEL_FORMAT(BGRA64);
     MAP_PIXEL_FORMAT(RGBX32);
-    MAP_PIXEL_FORMAT(RGBX10Packed);
-    MAP_PIXEL_FORMAT(RGBX12Packed);
-    MAP_PIXEL_FORMAT(RGBX14Packed);
+    MAP_PIXEL_FORMAT(RGBX10);
+    MAP_PIXEL_FORMAT(RGBX12);
+    MAP_PIXEL_FORMAT(RGBX14);
     MAP_PIXEL_FORMAT(RGBX64);
     MAP_PIXEL_FORMAT(BayerGR8);
     MAP_PIXEL_FORMAT(BayerGR10);
@@ -60,6 +59,16 @@ namespace
     MAP_PIXEL_FORMAT(BayerRG12);
     MAP_PIXEL_FORMAT(BayerRG14);
     MAP_PIXEL_FORMAT(BayerRG16);
+    MAP_PIXEL_FORMAT(BayerGB8);
+    MAP_PIXEL_FORMAT(BayerGB10);
+    MAP_PIXEL_FORMAT(BayerGB12);
+    MAP_PIXEL_FORMAT(BayerGB14);
+    MAP_PIXEL_FORMAT(BayerGB16);
+    MAP_PIXEL_FORMAT(BayerBG8);
+    MAP_PIXEL_FORMAT(BayerBG10);
+    MAP_PIXEL_FORMAT(BayerBG12);
+    MAP_PIXEL_FORMAT(BayerBG14);
+    MAP_PIXEL_FORMAT(BayerBG16);
     MAP_PIXEL_FORMAT(BiColorRGBG8);
     MAP_PIXEL_FORMAT(BiColorRGBG10);
     MAP_PIXEL_FORMAT(BiColorRGBG12);
@@ -79,26 +88,16 @@ namespace
     return GraphicsImagePixelFormat::Unknown;
 }
 
-[[nodiscard]] GraphicsImageBitAlignment graphicsBitAlignment(
-    const Framegrabber::BitAlignment alignment) noexcept
-{
-    switch (alignment)
-    {
-    case Framegrabber::BitAlignment::LeastSignificant:
-        return GraphicsImageBitAlignment::LeastSignificant;
-    case Framegrabber::BitAlignment::MostSignificant:
-        return GraphicsImageBitAlignment::MostSignificant;
-    case Framegrabber::BitAlignment::Packed:
-        return GraphicsImageBitAlignment::Packed;
-    }
-    return GraphicsImageBitAlignment::Packed;
-}
-
 constexpr std::size_t kRawRowBytes = 4096U;
 
 [[nodiscard]] bool hasLayout(const GraphicsImagePixelFormat format) noexcept
 {
     return GraphicsImageValidation::packedBitsPerPixel(format) != 0;
+}
+
+[[nodiscard]] std::size_t minimumRowBytes(const GraphicsImagePixelFormat format, const int width) noexcept
+{
+    return GraphicsImageValidation::minimumRowBytes(format, GraphicsImagePacking::Packed, width);
 }
 
 /** Nearest GraphicsEngine layout for a bit depth whose SDK format has no layout of its own. */
@@ -108,18 +107,18 @@ constexpr std::size_t kRawRowBytes = 4096U;
     {
     case 1: return GraphicsImagePixelFormat::Binary;
     case 8: return GraphicsImagePixelFormat::Mono8;
-    case 10: return GraphicsImagePixelFormat::Mono10Packed;
-    case 12: return GraphicsImagePixelFormat::Mono12Packed;
-    case 14: return GraphicsImagePixelFormat::Mono14Packed;
+    case 10: return GraphicsImagePixelFormat::Mono10;
+    case 12: return GraphicsImagePixelFormat::Mono12;
+    case 14: return GraphicsImagePixelFormat::Mono14;
     case 16: return GraphicsImagePixelFormat::Mono16;
     case 24: return GraphicsImagePixelFormat::RGB24;
-    case 30: return GraphicsImagePixelFormat::RGB30;
+    case 30: return GraphicsImagePixelFormat::RGB10;
     case 32: return GraphicsImagePixelFormat::Mono32;
-    case 36: return GraphicsImagePixelFormat::RGB12Packed;
-    case 40: return GraphicsImagePixelFormat::RGBA10Packed;
-    case 42: return GraphicsImagePixelFormat::RGB14Packed;
+    case 36: return GraphicsImagePixelFormat::RGB12;
+    case 40: return GraphicsImagePixelFormat::RGBA10;
+    case 42: return GraphicsImagePixelFormat::RGB14;
     case 48: return GraphicsImagePixelFormat::RGB48;
-    case 56: return GraphicsImagePixelFormat::RGBA14Packed;
+    case 56: return GraphicsImagePixelFormat::RGBA14;
     case 64: return GraphicsImagePixelFormat::RGBA64;
     default: return GraphicsImagePixelFormat::Unknown;
     }
@@ -164,11 +163,6 @@ GraphicsImagePixelFormat graphicsPixelFormat(const Framegrabber::PixelFormat for
     return ::graphicsPixelFormat(format);
 }
 
-GraphicsImageBitAlignment graphicsBitAlignment(const Framegrabber::BitAlignment alignment) noexcept
-{
-    return ::graphicsBitAlignment(alignment);
-}
-
 std::optional<FittedImage> fitImage(
     const FramegrabberDetail::CaptureFrameDescriptor& descriptor,
     FramegrabberDetail::FrameAnomalies* const anomalies) noexcept
@@ -201,7 +195,7 @@ std::optional<FittedImage> fitImage(
             trimmed = true;
         }
         const std::size_t minimumRow = fit.width > 0
-            ? GraphicsImageValidation::minimumRowBytes(format, fit.width) : 0U;
+            ? minimumRowBytes(format, fit.width) : 0U;
         const auto sourceStride = static_cast<std::size_t>(descriptor.stride);
         const bool padded = minimumRow != 0U && sourceStride < minimumRow;
         fit.sourceStride = sourceStride;
@@ -254,7 +248,6 @@ FrameBuildOutcome buildFrame(
     auto image = builder.addImage("image", fit->width, fit->height, fit->format, "Image");
     image->bitsPerPixel = descriptor.bitsPerPixel;
     image->sourceFormat = descriptor.fgFormat;
-    image->bitAlignment = ::graphicsBitAlignment(descriptor.bitAlignment);
     image->frameSequence = descriptor.frameSeq;
 
     std::uint8_t* const destination = image.data();
@@ -305,35 +298,9 @@ FrameBuildOutcome buildFrame(
 bool supportsDirectFixedBuffer(
     const Framegrabber::PixelFormat format, const int width, const int height) noexcept
 {
-    if (width <= 0 || height <= 0) return false;
-    switch (format)
-    {
-    case Framegrabber::PixelFormat::Mono8:
-    case Framegrabber::PixelFormat::Mono16:
-    case Framegrabber::PixelFormat::Mono32:
-    case Framegrabber::PixelFormat::RGB24:
-    case Framegrabber::PixelFormat::BGR24:
-    case Framegrabber::PixelFormat::RGBA32:
-    case Framegrabber::PixelFormat::BGRA32:
-    case Framegrabber::PixelFormat::RGB48:
-    case Framegrabber::PixelFormat::BGR48:
-    case Framegrabber::PixelFormat::RGBA64:
-    case Framegrabber::PixelFormat::BGRA64:
-    case Framegrabber::PixelFormat::BayerGR8:
-    case Framegrabber::PixelFormat::BayerGR16:
-    case Framegrabber::PixelFormat::BayerRG8:
-    case Framegrabber::PixelFormat::BayerRG16:
-    case Framegrabber::PixelFormat::BayerGB8:
-    case Framegrabber::PixelFormat::BayerGB16:
-    case Framegrabber::PixelFormat::BayerBG8:
-    case Framegrabber::PixelFormat::BayerBG16:
-        return true;
-    case Framegrabber::PixelFormat::YCbCr422_8:
-    case Framegrabber::PixelFormat::YCbCr422_8_CbYCrY:
-        return (width & 1) == 0;
-    default:
-        return false;
-    }
+    const GraphicsImagePixelFormat shown = ::graphicsPixelFormat(format);
+    return height > 0 && minimumRowBytes(shown, width) != 0U
+        && (!GraphicsImageValidation::requiresEvenWidth(shown) || (width & 1) == 0);
 }
 
 FrameBuildOutcome buildFixedFrame(
@@ -358,7 +325,7 @@ FrameBuildOutcome buildFixedFrame(
     if (supportsDirectFixedBuffer(descriptor.pixelFormat, descriptor.width, descriptor.height))
     {
         const GraphicsImagePixelFormat format = ::graphicsPixelFormat(descriptor.pixelFormat);
-        const std::size_t minimumRow = GraphicsImageValidation::minimumRowBytes(format, descriptor.width);
+        const std::size_t minimumRow = minimumRowBytes(format, descriptor.width);
         const std::size_t stride = descriptor.stride > 0 ? static_cast<std::size_t>(descriptor.stride) : minimumRow;
         if (minimumRow != 0U && stride >= minimumRow
             && layoutAddressable(stride, static_cast<std::size_t>(descriptor.height)))
@@ -387,7 +354,7 @@ FrameBuildOutcome buildFixedFrame(
 
     if (!placedDirect)
     {
-        // Fitted/packed/non-direct format on the same fixed-buffer builder: GraphicsFrameBuilder
+        // Fitted format on the same fixed-buffer builder: GraphicsFrameBuilder
         // places it into ordinary frame memory with one copy and Playground still returns the DMA buffer.
         FramegrabberDetail::CaptureFrameDescriptor effective = descriptor;
         effective.size = (std::min)(readableBytes, bufferBytes);
@@ -420,7 +387,6 @@ FrameBuildOutcome buildFixedFrame(
     auto& image = *imageHandle;
     image->bitsPerPixel = descriptor.bitsPerPixel;
     image->sourceFormat = descriptor.fgFormat;
-    image->bitAlignment = ::graphicsBitAlignment(descriptor.bitAlignment);
     image->frameSequence = descriptor.frameSeq;
 
     GraphicsCaptureInfo& capture = image.capture();

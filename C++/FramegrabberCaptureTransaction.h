@@ -34,10 +34,8 @@ struct CaptureFrameDescriptor
     int height = 0;
     int stride = 0;
     int bitsPerPixel = 0;
-    int bytesPerPixel = 0;
     int fgFormat = 0;
     Framegrabber::PixelFormat pixelFormat = Framegrabber::PixelFormat::Unknown;
-    Framegrabber::BitAlignment bitAlignment = Framegrabber::BitAlignment::Packed;
     unsigned int dmaIndex = 0;
     std::uint64_t frameSeq = 0;
     /** Same-transfer capture facts; absent facts stay absent and valid zero remains zero. */

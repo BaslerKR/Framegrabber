@@ -107,13 +107,19 @@ public:
         bool topologyMismatch = false;
     };
 
+    /**
+     * @brief Pixel format of a DMA image.
+     *
+     * The board writes samples of 10, 12 and 14 bits one after the other without gaps, the least
+     * significant bit first (PFNC `p`). FG_BITALIGNMENT does not change the written bytes.
+     */
     enum class PixelFormat
     {
         Unknown,
         Mono8,
-        Mono10Packed,
-        Mono12Packed,
-        Mono14Packed,
+        Mono10,
+        Mono12,
+        Mono14,
         Mono16,
         Mono32,
         Binary,
@@ -122,28 +128,27 @@ public:
         YCbCr422_8,
         YCbCr422_8_CbYCrY,
         RGBA32,
-        RGB30,
         RGB48,
         BGR48,
-        RGB10Packed,
-        RGB12Packed,
-        RGB14Packed,
-        BGR10Packed,
-        BGR12Packed,
-        BGR14Packed,
-        RGBA10Packed,
-        RGBA12Packed,
-        RGBA14Packed,
+        RGB10,
+        RGB12,
+        RGB14,
+        BGR10,
+        BGR12,
+        BGR14,
+        RGBA10,
+        RGBA12,
+        RGBA14,
         RGBA64,
         BGRA32,
-        BGRA10Packed,
-        BGRA12Packed,
-        BGRA14Packed,
+        BGRA10,
+        BGRA12,
+        BGRA14,
         BGRA64,
         RGBX32,
-        RGBX10Packed,
-        RGBX12Packed,
-        RGBX14Packed,
+        RGBX10,
+        RGBX12,
+        RGBX14,
         RGBX64,
         BayerGR8,
         BayerGR10,
@@ -181,13 +186,6 @@ public:
         Jpeg
     };
 
-    enum class BitAlignment
-    {
-        Packed,
-        LeastSignificant,
-        MostSignificant
-    };
-
     struct Image
     {
         std::shared_ptr<const std::uint8_t> storage;
@@ -196,10 +194,8 @@ public:
         int height = 0;
         int stride = 0;
         int bitsPerPixel = 0;
-        int bytesPerPixel = 0;
         int fgFormat = 0;
         PixelFormat pixelFormat = PixelFormat::Unknown;
-        BitAlignment bitAlignment = BitAlignment::Packed;
         unsigned int dmaIndex = 0;
         std::uint64_t frameSeq = 0;
 

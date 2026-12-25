@@ -15,10 +15,6 @@ namespace FramegrabberGraphicsFrameAdapter
 [[nodiscard]] GraphicsImagePixelFormat graphicsPixelFormat(
     Framegrabber::PixelFormat format) noexcept;
 
-/** Maps a Framegrabber bit alignment to GraphicsEngine's bit alignment enum. */
-[[nodiscard]] GraphicsImageBitAlignment graphicsBitAlignment(
-    Framegrabber::BitAlignment alignment) noexcept;
-
 /**
  * @brief One DMA descriptor fitted into a GraphicsEngine image layout.
  *
@@ -72,7 +68,7 @@ enum class FrameBuildOutcome
     FramegrabberDetail::CaptureCopyGate& copyGate,
     std::string* failureReason = nullptr);
 
-/** @brief True when @p format and geometry match a GraphicsEngine layout directly with no copy/unpacking. */
+/** @brief True when GraphicsEngine can show rows of @p width pixels of @p format as the board writes them. */
 [[nodiscard]] bool supportsDirectFixedBuffer(
     Framegrabber::PixelFormat format, int width, int height) noexcept;
 

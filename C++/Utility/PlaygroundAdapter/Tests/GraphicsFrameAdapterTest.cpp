@@ -86,7 +86,6 @@ FramegrabberDetail::CaptureFrameDescriptor mono8Descriptor(const std::size_t siz
     descriptor.stride = stride;
     descriptor.bitsPerPixel = 8;
     descriptor.pixelFormat = Framegrabber::PixelFormat::Mono8;
-    descriptor.bitAlignment = Framegrabber::BitAlignment::Packed;
     descriptor.frameSeq = 9U;
     return descriptor;
 }
@@ -262,7 +261,7 @@ int main()
     }
 
     {
-        // Fixed-buffer eligibility and zero-copy placement, including Mono12 LSB and short-payload tail clearing.
+        // Fixed-buffer eligibility and zero-copy placement, including 12-bit samples in 16-bit words and short-payload tail clearing.
         using FramegrabberGraphicsFrameAdapter::buildFixedFrame;
         using FramegrabberGraphicsFrameAdapter::supportsDirectFixedBuffer;
 
@@ -271,8 +270,14 @@ int main()
         assert(supportsDirectFixedBuffer(Framegrabber::PixelFormat::RGB24, 64, 64));
         assert(supportsDirectFixedBuffer(Framegrabber::PixelFormat::YCbCr422_8, 64, 64));
         assert(!supportsDirectFixedBuffer(Framegrabber::PixelFormat::YCbCr422_8, 63, 64));
-        assert(!supportsDirectFixedBuffer(Framegrabber::PixelFormat::Mono10Packed, 64, 64));
-        assert(!supportsDirectFixedBuffer(Framegrabber::PixelFormat::Mono12Packed, 64, 64));
+        // Every format with pixels is shown as the board writes it.
+        for (int value = 0; value <= static_cast<int>(Framegrabber::PixelFormat::Jpeg); ++value)
+        {
+            const auto format = static_cast<Framegrabber::PixelFormat>(value);
+            const bool pixels = format != Framegrabber::PixelFormat::Unknown
+                && format != Framegrabber::PixelFormat::Raw && format != Framegrabber::PixelFormat::Jpeg;
+            assert(supportsDirectFixedBuffer(format, 64, 64) == pixels);
+        }
         assert(!supportsDirectFixedBuffer(Framegrabber::PixelFormat::Unknown, 64, 64));
         assert(!supportsDirectFixedBuffer(Framegrabber::PixelFormat::Raw, 64, 64));
 
@@ -293,10 +298,8 @@ int main()
         desc.height = 2;
         desc.stride = 4;
         desc.bitsPerPixel = 12;
-        desc.bytesPerPixel = 2;
         desc.fgFormat = 16;
         desc.pixelFormat = Framegrabber::PixelFormat::Mono16;
-        desc.bitAlignment = Framegrabber::BitAlignment::LeastSignificant;
         desc.frameSeq = 42U;
 
         std::string reason;
@@ -306,13 +309,12 @@ int main()
         assert(published);
         const GraphicsImage& image = published.value().firstImage()->payload;
         assert(image.pixelFormat == GraphicsImagePixelFormat::Mono16);
-        assert(image.bitAlignment == GraphicsImageBitAlignment::LeastSignificant);
         assert(image.declaredMonoSourceBits == 12);
         assert(image.pixels.data() == reserved); // Zero-copy: exact buffer pointer.
         assert(image.pixels[0] == 0x11U && image.pixels[5] == 0x04U);
         assert(image.pixels[6] == 0x00U && image.pixels[7] == 0x00U); // Short-payload tail cleared!
 
-        // A packed / non-direct format on the SAME fixed-buffer builder succeeds cleanly via fallback.
+        // Samples of 10 bits stay in the buffer as well; bytes that the board did not write are cleared.
         class FixedTestSource final : public GraphicsFrameContextSource
         {
         public:
@@ -354,27 +356,40 @@ int main()
             std::shared_ptr<graphics_frame_detail::GraphicsFrameContentPool> m_pool = graphics_frame_detail::GraphicsFrameContentPool::create(4U);
         };
         FixedTestSource packedSource(64U);
-        for (std::size_t i = 0U; i < 10U; ++i) packedSource.data()[i] = static_cast<std::uint8_t>(0x30U + i);
+        for (std::size_t i = 0U; i < 9U; ++i) packedSource.data()[i] = static_cast<std::uint8_t>(0x30U + i);
         FramegrabberDetail::CaptureFrameDescriptor packedDesc;
         packedDesc.size = 10U;
         packedDesc.width = 4;
         packedDesc.height = 2;
         packedDesc.stride = 5;
         packedDesc.bitsPerPixel = 10;
-        packedDesc.bytesPerPixel = 2;
         packedDesc.fgFormat = 10;
-        packedDesc.pixelFormat = Framegrabber::PixelFormat::Mono10Packed;
-        packedDesc.bitAlignment = Framegrabber::BitAlignment::Packed;
+        packedDesc.pixelFormat = Framegrabber::PixelFormat::Mono10;
         packedDesc.frameSeq = 43U;
         GraphicsFrameBuilder packedBuilder(packedSource);
         const auto packedOutcome = buildFixedFrame(
-            packedBuilder, packedDesc, packedSource.data(), packedSource.size(), 10U, nullptr, &reason);
+            packedBuilder, packedDesc, packedSource.data(), packedSource.size(), 9U, nullptr, &reason);
         assert(packedOutcome == BuildOutcome::Built);
         const auto packedFrame = packedBuilder.publish();
         assert(packedFrame);
         const GraphicsImage& packedImg = packedFrame.value().firstImage()->payload;
-        assert(packedImg.pixelFormat == GraphicsImagePixelFormat::Mono10Packed);
-        assert(packedImg.pixels.data() != packedSource.data()); // Converted into ordinary frame memory.
-        assert(packedImg.pixels[0] == 0x30U && packedImg.pixels[9] == 0x39U);
+        assert(packedImg.pixelFormat == GraphicsImagePixelFormat::Mono10);
+        assert(packedImg.packing == GraphicsImagePacking::Packed && packedImg.stride == 5);
+        assert(packedImg.pixels.data() == packedSource.data());
+        assert(packedImg.pixels[0] == 0x30U && packedImg.pixels[8] == 0x38U && packedImg.pixels[9] == 0U);
+
+        // A row without room for its last pixel moves to ordinary frame memory.
+        FixedTestSource fittedSource(64U);
+        for (std::size_t i = 0U; i < 8U; ++i) fittedSource.data()[i] = static_cast<std::uint8_t>(0x40U + i);
+        packedDesc.size = 8U;
+        packedDesc.stride = 4;
+        GraphicsFrameBuilder fittedBuilder(fittedSource);
+        assert(buildFixedFrame(fittedBuilder, packedDesc, fittedSource.data(), fittedSource.size(), 8U, nullptr, &reason)
+               == BuildOutcome::Built);
+        const auto fittedFrame = fittedBuilder.publish();
+        assert(fittedFrame);
+        const GraphicsImage& fittedImg = fittedFrame.value().firstImage()->payload;
+        assert(fittedImg.pixels.data() != fittedSource.data() && fittedImg.stride == 5);
+        assert(fittedImg.pixels[3] == 0x43U && fittedImg.pixels[4] == 0U && fittedImg.pixels[5] == 0x44U);
     }
 }

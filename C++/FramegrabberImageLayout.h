@@ -21,7 +21,7 @@ struct PayloadInput
     /** Bits per pixel used to size the DMA buffer; always positive. */
     int pixelBits = 0;
     int configuredWidth = 0;
-    /** Bytes of the DMA buffer behind this frame: configured width * pixel bytes * height. */
+    /** Bytes of the image behind this frame: the bytes of a row of the configured width * height. */
     std::size_t frameBytes = 0;
     std::int64_t sourceFormat = 0;
 };
