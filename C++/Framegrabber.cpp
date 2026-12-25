@@ -658,8 +658,22 @@ private:
 
 struct Framegrabber::DmaChannel
 {
+    struct FixedState
+    {
+        Fg_Struct* handle = nullptr;
+        dma_mem* memory = nullptr;
+        unsigned int dmaIndex = 0;
+        std::vector<void*> bases;
+        std::vector<frameindex_t> blockedPic;
+        std::mutex mu;
+        bool active = true;
+    };
+
     unsigned int index = 0;
     dma_mem* memory = nullptr;
+    bool userMemoryHead = false;
+    std::shared_ptr<FixedState> fixedState;
+    std::shared_ptr<void> fixedBufferOwner;
     std::thread thread;
     std::thread::id workerThreadId;
     std::mutex resourceMutex;
@@ -1725,6 +1739,7 @@ bool Framegrabber::closeUnlocked(const bool notifyConnectionStatus)
     }
 
     bool wasOpened = false;
+    std::map<unsigned int, RetainedDmaMemory> droppedRetained;
     {
         std::lock_guard<std::mutex> lock(_stateMutex);
         wasOpened = _handle != nullptr;
@@ -1734,9 +1749,11 @@ bool Framegrabber::closeUnlocked(const bool notifyConnectionStatus)
         _loadedAppletName.clear();
         _loadedAppletVersion.clear();
         _channels.clear();
-        _retainedDmaMemories.clear();
+        droppedRetained.swap(_retainedDmaMemories);
         _cxpCameras.clear();
     }
+    // Destroy consumer-owned fixed buffer handles outside _stateMutex after Fg_FreeGrabber.
+    droppedRetained.clear();
 
     if (wasOpened && notifyConnectionStatus)
     {
@@ -2171,6 +2188,108 @@ void Framegrabber::startChannel(const unsigned int dmaIndex, const std::size_t f
     }
 
     const bool managedMode = _managedCaptureMode.load(std::memory_order_acquire);
+    std::shared_ptr<const FramegrabberDetail::FixedBufferHooks> fixedHooks;
+    {
+        std::lock_guard<std::mutex> lock(_captureTransactionMutex);
+        fixedHooks = _fixedBufferHooks;
+    }
+
+    dma_mem* memory = nullptr;
+    bool usingFixedBuffers = false;
+    std::shared_ptr<DmaChannel::FixedState> fixedState;
+    std::shared_ptr<void> fixedOwner;
+    std::size_t activeBufferCount = bufferCount;
+
+    if (fixedHooks && fixedHooks->acquire && fixedHooks->deliver
+        && (!fixedHooks->eligible || fixedHooks->eligible(pixelFormat, width, height))
+        && frameBytes <= (std::numeric_limits<std::size_t>::max)() - 3U)
+    {
+        // Basler FramegrabberSDK requires per-buffer size divisible by 4 without remainder (-7080 otherwise).
+        const std::size_t slotBytes = (frameBytes + 3U) & ~std::size_t{3U};
+        auto state = std::make_shared<DmaChannel::FixedState>();
+        state->handle = handle;
+        state->dmaIndex = dmaIndex;
+        std::weak_ptr<DmaChannel::FixedState> weakState(state);
+        auto alloc = fixedHooks->acquire(
+            dmaIndex, slotBytes, bufferCount,
+            [weakState](const std::size_t bufferIndex) {
+                const auto live = weakState.lock();
+                if (!live) return;
+                std::lock_guard<std::mutex> lock(live->mu);
+                if (!live->active || !live->handle || !live->memory
+                    || bufferIndex >= live->blockedPic.size())
+                {
+                    return;
+                }
+                const frameindex_t pic = live->blockedPic[bufferIndex];
+                if (pic <= 0) return;
+                live->blockedPic[bufferIndex] = 0;
+                // Keep live->mu across the leaf SDK unblock call so teardown cannot Fg_FreeMemHead
+                // while FG_UNBLOCK is still referencing live->memory.
+                (void)Fg_setStatusEx(live->handle, FG_UNBLOCK, pic, live->dmaIndex, live->memory);
+            });
+
+        bool valid = !alloc.buffers.empty()
+            && alloc.buffers.size() >= bufferCount
+            && alloc.buffers.size() <= static_cast<std::size_t>(FRAMEINDEX_MAX)
+            && alloc.bytes >= slotBytes
+            && alloc.buffers.size() <= (std::numeric_limits<std::size_t>::max)() / slotBytes;
+        if (valid)
+        {
+            for (void* const ptr : alloc.buffers)
+            {
+                if (!ptr || (reinterpret_cast<std::uintptr_t>(ptr) & 3U) != 0U)
+                {
+                    valid = false;
+                    break;
+                }
+            }
+        }
+        if (valid)
+        {
+            dma_mem* const head = Fg_AllocMemHead(
+                handle,
+                slotBytes * alloc.buffers.size(),
+                static_cast<frameindex_t>(alloc.buffers.size()));
+            if (head)
+            {
+                bool addedAll = true;
+                for (std::size_t i = 0; i < alloc.buffers.size(); ++i)
+                {
+                    if (Fg_AddMem(handle, alloc.buffers[i], slotBytes,
+                                  static_cast<frameindex_t>(i), head) < 0)
+                    {
+                        addedAll = false;
+                        break;
+                    }
+                }
+                if (addedAll)
+                {
+                    state->memory = head;
+                    state->bases = std::move(alloc.buffers);
+                    state->blockedPic.assign(state->bases.size(), 0);
+                    memory = head;
+                    usingFixedBuffers = true;
+                    fixedState = std::move(state);
+                    fixedOwner = std::move(alloc.owner);
+                    activeBufferCount = fixedState->bases.size();
+                }
+                else
+                {
+                    Fg_FreeMemHead(handle, head);
+                }
+            }
+        }
+        if (!usingFixedBuffers)
+        {
+            {
+                std::lock_guard<std::mutex> lock(state->mu);
+                state->active = false;
+            }
+            alloc.owner.reset();
+        }
+    }
+
     std::shared_ptr<OwnedBufferPool> ownedBufferPool;
     try
     {
@@ -2193,26 +2312,44 @@ void Framegrabber::startChannel(const unsigned int dmaIndex, const std::size_t f
 
     assert(!managedMode || !ownedBufferPool);
 
-    dma_mem* memory = Fg_AllocMemEx(
-        handle,
-        frameBytes * bufferCount,
-        static_cast<frameindex_t>(bufferCount));
-    if (!memory)
+    if (!usingFixedBuffers)
     {
-        log("DMA(" + std::to_string(dmaIndex) + ") buffer allocation failed.", true);
-        return;
+        memory = Fg_AllocMemEx(
+            handle,
+            frameBytes * bufferCount,
+            static_cast<frameindex_t>(bufferCount));
+        if (!memory)
+        {
+            log("DMA(" + std::to_string(dmaIndex) + ") buffer allocation failed.", true);
+            return;
+        }
     }
 
     auto channel = std::make_unique<DmaChannel>();
     channel->index = dmaIndex;
     channel->memory = memory;
+    channel->userMemoryHead = usingFixedBuffers;
+    channel->fixedState = fixedState;
+    channel->fixedBufferOwner = fixedOwner;
     channel->ownedBufferPool = std::move(ownedBufferPool);
     DmaChannel* channelPtr = channel.get();
     std::unique_lock<std::mutex> registrationLock(_stateMutex);
     if (!_isRunning.load(std::memory_order_acquire))
     {
         registrationLock.unlock();
-        Fg_FreeMemEx(handle, memory);
+        if (usingFixedBuffers)
+        {
+            {
+                std::lock_guard<std::mutex> lock(fixedState->mu);
+                fixedState->active = false;
+            }
+            Fg_FreeMemHead(handle, memory);
+            fixedOwner.reset();
+        }
+        else
+        {
+            Fg_FreeMemEx(handle, memory);
+        }
         return;
     }
     _channels[dmaIndex] = std::move(channel);
@@ -2221,7 +2358,8 @@ void Framegrabber::startChannel(const unsigned int dmaIndex, const std::size_t f
     {
         channelPtr->thread = std::thread(
             [this, channelPtr, handle, frames, width, height, sdkFormat, pixelFormat, pixelBits,
-             reportedPixelBits, pixelBytes, bitAlignment, frameBytes, bufferCount, managedMode]
+             reportedPixelBits, pixelBytes, bitAlignment, frameBytes,
+             bufferCount = activeBufferCount, managedMode, usingFixedBuffers, fixedState, fixedHooks]
             {
                 const unsigned int dmaIndex = channelPtr->index;
                 {
@@ -2229,7 +2367,8 @@ void Framegrabber::startChannel(const unsigned int dmaIndex, const std::size_t f
                     channelPtr->workerThreadId = std::this_thread::get_id();
                 }
                 const int acquireResult =
-                    Fg_AcquireEx(handle, static_cast<int>(dmaIndex), GRAB_INFINITE, ACQ_STANDARD,
+                    Fg_AcquireEx(handle, static_cast<int>(dmaIndex), GRAB_INFINITE,
+                                 usingFixedBuffers ? ACQ_BLOCK : ACQ_STANDARD,
                                  channelPtr->memory);
                 if (acquireResult != FG_OK)
                 {
@@ -2322,12 +2461,20 @@ void Framegrabber::startChannel(const unsigned int dmaIndex, const std::size_t f
                 {
                     const frameindex_t nextPicture =
                         lastPicture < FRAMEINDEX_MAX ? lastPicture + 1 : 1;
-                    const frameindex_t picture = Fg_getLastPicNumberBlockingEx(
-                        handle,
-                        nextPicture,
-                        static_cast<int>(dmaIndex),
-                        kFrameWaitTimeoutSeconds,
-                        channelPtr->memory);
+                    const frameindex_t picture = usingFixedBuffers
+                        ? Fg_getImageEx(
+                            handle,
+                            SEL_NEXT_IMAGE,
+                            0,
+                            static_cast<int>(dmaIndex),
+                            kFrameWaitTimeoutSeconds,
+                            channelPtr->memory)
+                        : Fg_getLastPicNumberBlockingEx(
+                            handle,
+                            nextPicture,
+                            static_cast<int>(dmaIndex),
+                            kFrameWaitTimeoutSeconds,
+                            channelPtr->memory);
                     const bool stopping = channelPtr->stopRequested.load(std::memory_order_acquire);
                     const auto waitOutcome = channelPtr->diagnostics.noteWaitResult(picture, stopping);
                     using WaitOutcome = FramegrabberDetail::ProducerRuntimeCounters::WaitOutcome;
@@ -2378,10 +2525,15 @@ void Framegrabber::startChannel(const unsigned int dmaIndex, const std::size_t f
                             std::memory_order_relaxed);
                     }
                     lastPicture = picture;
+                    const auto unblockIfFixed = [&]() {
+                        if (usingFixedBuffers)
+                            (void)Fg_setStatusEx(handle, FG_UNBLOCK, picture, dmaIndex, channelPtr->memory);
+                    };
                     const auto* source = static_cast<const std::uint8_t*>(Fg_getImagePtrEx(
                         handle, picture, static_cast<int>(dmaIndex), channelPtr->memory));
                     if (!source)
                     {
+                        unblockIfFixed();
                         channelPtr->rejected.fetch_add(1, std::memory_order_relaxed);
                         continue;
                     }
@@ -2408,6 +2560,7 @@ void Framegrabber::startChannel(const unsigned int dmaIndex, const std::size_t f
                     if (!payloadLayout.hasData)
                     {
                         // The device delivered zero bytes: there is nothing to fit or publish.
+                        unblockIfFixed();
                         channelPtr->rejected.fetch_add(1, std::memory_order_relaxed);
                         if (!zeroBytesWarningLogged)
                         {
@@ -2424,7 +2577,146 @@ void Framegrabber::startChannel(const unsigned int dmaIndex, const std::size_t f
 
                     if (channelPtr->stopRequested.load(std::memory_order_acquire))
                     {
+                        unblockIfFixed();
                         break;
+                    }
+
+                    if (usingFixedBuffers)
+                    {
+                        std::size_t bufferIndex = fixedState->bases.size();
+                        for (std::size_t i = 0; i < fixedState->bases.size(); ++i)
+                        {
+                            if (fixedState->bases[i] == source)
+                            {
+                                bufferIndex = i;
+                                break;
+                            }
+                        }
+                        if (bufferIndex >= fixedState->bases.size() || !fixedHooks || !fixedHooks->deliver)
+                        {
+                            unblockIfFixed();
+                            channelPtr->rejected.fetch_add(1, std::memory_order_relaxed);
+                            continue;
+                        }
+
+                        const std::uint64_t frameSeq =
+                            _frameSeq.fetch_add(1, std::memory_order_acq_rel) + 1;
+                        FramegrabberDetail::CaptureFrameDescriptor descriptor;
+                        descriptor.size = payloadBytes;
+                        descriptor.width = imageWidth;
+                        descriptor.height = height;
+                        descriptor.stride = static_cast<int>(payloadStride);
+                        descriptor.bitsPerPixel = reportedPixelBits;
+                        descriptor.bytesPerPixel = pixelBytes;
+                        descriptor.fgFormat = sdkFormat;
+                        descriptor.pixelFormat = pixelFormat;
+                        descriptor.bitAlignment = bitAlignment;
+                        descriptor.dmaIndex = dmaIndex;
+                        descriptor.frameSeq = frameSeq;
+                        descriptor.camera = cameraFacts;
+                        if (_cameraWrites.load(std::memory_order_acquire) != cameraFacts.cameraWritesWhenRead)
+                        {
+                            descriptor.camera.exposureTimeUs.reset();
+                        }
+                        descriptor.captureFacts.timestampFrequency = timestampFrequency;
+                        {
+                            frameindex_t imageNumber = 0;
+                            if (Fg_getParameterEx(handle, FG_IMAGE_NUMBER, &imageNumber,
+                                    static_cast<int>(dmaIndex), channelPtr->memory,
+                                    picture) == FG_OK && imageNumber >= 0) {
+                                descriptor.captureFacts.frameId =
+                                    static_cast<std::uint64_t>(imageNumber);
+                            }
+                            unsigned int imageTag = 0;
+                            if (Fg_getParameterEx(handle, FG_IMAGE_TAG, &imageTag,
+                                    static_cast<int>(dmaIndex), channelPtr->memory,
+                                    picture) == FG_OK) {
+                                descriptor.captureFacts.imageTag =
+                                    static_cast<std::uint64_t>(imageTag);
+                            }
+                            std::uint64_t timestampTicks = 0;
+                            if (Fg_getParameterEx(handle, FG_TIMESTAMP_LONG, &timestampTicks,
+                                    static_cast<int>(dmaIndex), channelPtr->memory,
+                                    picture) == FG_OK) {
+                                descriptor.captureFacts.timestampTicks = timestampTicks;
+                            }
+                        }
+
+                        // Record blocked picture BEFORE deliver() so a synchronous reuse() on
+                        // shortage/drop/refusal unblocks it cleanly.
+                        {
+                            std::lock_guard<std::mutex> lock(fixedState->mu);
+                            fixedState->blockedPic[bufferIndex] = picture;
+                        }
+                        bool deliveredToConsumer = false;
+                        using Outcome = FramegrabberDetail::CaptureTransactionOutcome;
+                        Outcome outcome = Outcome::DroppedInvalidOrFailed;
+                        {
+                            CallbackReentry callbackScope(*this);
+                            try
+                            {
+                                outcome = fixedHooks->deliver(
+                                    descriptor, channelPtr->fixedBufferOwner, bufferIndex,
+                                    payloadLayout.readable, layoutAnomalies, deliveredToConsumer);
+                            }
+                            catch (const std::exception& exception)
+                            {
+                                channelPtr->diagnostics.noteFailure();
+                                log(std::string("Fixed buffer delivery failed: ") + exception.what(), true);
+                                outcome = Outcome::DroppedInvalidOrFailed;
+                            }
+                            catch (...)
+                            {
+                                channelPtr->diagnostics.noteFailure();
+                                log("Fixed buffer delivery failed with an unknown exception.", true);
+                                outcome = Outcome::DroppedInvalidOrFailed;
+                            }
+                        }
+                        if (!deliveredToConsumer)
+                        {
+                            // Consumer did not take the buffer (reuse will not run); unblock now.
+                            frameindex_t picToUnblock = 0;
+                            {
+                                std::lock_guard<std::mutex> lock(fixedState->mu);
+                                picToUnblock = fixedState->blockedPic[bufferIndex];
+                                fixedState->blockedPic[bufferIndex] = 0;
+                            }
+                            if (picToUnblock > 0)
+                            {
+                                (void)Fg_setStatusEx(handle, FG_UNBLOCK, picToUnblock, dmaIndex,
+                                                     channelPtr->memory);
+                            }
+                        }
+
+                        if (outcome == Outcome::AbortedStop
+                            || channelPtr->stopRequested.load(std::memory_order_acquire))
+                        {
+                            break;
+                        }
+                        countAnomalies(layoutAnomalies);
+                        switch (outcome)
+                        {
+                        case Outcome::Delivered:
+                            channelPtr->diagnostics.noteFrameDelivered(true);
+                            ++delivered;
+                            channelPtr->delivered.fetch_add(1, std::memory_order_relaxed);
+                            break;
+                        case Outcome::DroppedNoCredit:
+                        case Outcome::DroppedStorageRefused:
+                            channelPtr->poolExhausted.fetch_add(1, std::memory_order_relaxed);
+                            break;
+                        case Outcome::DroppedInvalidOrFailed:
+                            channelPtr->diagnostics.noteFailure();
+                            channelPtr->diagnostics.noteFrameDelivered(false);
+                            break;
+                        case Outcome::AbortedStop:
+                            break;
+                        }
+                        if (outcome == Outcome::Delivered && frames != 0 && delivered >= frames)
+                        {
+                            break;
+                        }
+                        continue;
                     }
 
                     if (managedMode)
@@ -2742,10 +3034,23 @@ void Framegrabber::startChannel(const unsigned int dmaIndex, const std::size_t f
     catch (const std::exception& exception)
     {
         channelPtr->memory = nullptr;
+        channelPtr->fixedBufferOwner.reset();
         _channels[dmaIndex].reset();
         _activeChannels.fetch_sub(1, std::memory_order_acq_rel);
         registrationLock.unlock();
-        Fg_FreeMemEx(handle, memory);
+        if (usingFixedBuffers)
+        {
+            {
+                std::lock_guard<std::mutex> lock(fixedState->mu);
+                fixedState->active = false;
+            }
+            Fg_FreeMemHead(handle, memory);
+            fixedOwner.reset();
+        }
+        else
+        {
+            Fg_FreeMemEx(handle, memory);
+        }
         log("DMA(" + std::to_string(dmaIndex) + ") worker creation failed: " + exception.what(),
             true);
         return;
@@ -2787,43 +3092,73 @@ void Framegrabber::finishChannel(DmaChannel& channel)
     }
 
     stopChannelHardware(channel, handle);
+    if (channel.fixedState)
+    {
+        std::lock_guard<std::mutex> fixedLock(channel.fixedState->mu);
+        channel.fixedState->active = false;
+    }
+    std::shared_ptr<void> releasedOwner;
     {
         dma_mem* retained = nullptr;
+        bool retainedUserHead = false;
+        std::shared_ptr<void> retainedOwner;
         {
             std::lock_guard<std::mutex> resourceLock(channel.resourceMutex);
             if (handle && channel.memory)
             {
+                if (channel.userMemoryHead)
+                {
+                    (void)Fg_setStatusEx(handle, FG_UNBLOCK_ALL, 0, channel.index, channel.memory);
+                }
                 if (FramegrabberStopSequence::shouldKeepDmaMemory(channel.dmaStopFailed))
                 {
-                    // The DMA may still write to this memory, and Fg_FreeMemEx
-                    // refuses while a transfer is active. Keep the handle for
-                    // the retry before the next start instead of freeing it.
+                    // The DMA may still write to this memory, and Fg_FreeMemEx / Fg_FreeMemHead
+                    // refuses while a transfer is active. Keep the handle (and any user buffer
+                    // owner) for the retry before the next start instead of freeing it.
                     log("DMA(" + std::to_string(channel.index)
                             + ") buffer memory is kept because the DMA stop failed; "
                               "it is released before the next start.",
                         true);
                     retained = channel.memory;
+                    retainedUserHead = channel.userMemoryHead;
+                    retainedOwner = std::move(channel.fixedBufferOwner);
                 }
                 else
                 {
-                    const int freeResult = Fg_FreeMemEx(handle, channel.memory);
+                    const char* const freeName = channel.userMemoryHead ? "Fg_FreeMemHead" : "Fg_FreeMemEx";
+                    const int freeResult = channel.userMemoryHead
+                        ? Fg_FreeMemHead(handle, channel.memory)
+                        : Fg_FreeMemEx(handle, channel.memory);
                     if (freeResult != FG_OK)
                     {
                         const std::string text =
                             safeString(Fg_getErrorDescription(nullptr, freeResult));
-                        log("DMA(" + std::to_string(channel.index) + ") Fg_FreeMemEx failed: " + text, true);
-                        _stopFailures.add({channel.index, "Fg_FreeMemEx", text});
+                        log("DMA(" + std::to_string(channel.index) + ") " + freeName + " failed: " + text, true);
+                        _stopFailures.add({channel.index, freeName, text});
                         retained = channel.memory;
+                        retainedUserHead = channel.userMemoryHead;
+                        retainedOwner = std::move(channel.fixedBufferOwner);
+                    }
+                    else
+                    {
+                        releasedOwner = std::move(channel.fixedBufferOwner);
                     }
                 }
                 channel.memory = nullptr;
+                channel.userMemoryHead = false;
+            }
+            else
+            {
+                releasedOwner = std::move(channel.fixedBufferOwner);
             }
         }
         if (retained)
         {
-            retainDmaMemory(channel.index, retained);
+            retainDmaMemory(channel.index, retained, retainedUserHead, std::move(retainedOwner));
         }
     }
+    // Destroy consumer fixed buffers ONLY after Fg_FreeMemHead succeeded and outside all locks.
+    releasedOwner.reset();
 
     const unsigned int previous = _activeChannels.fetch_sub(1, std::memory_order_acq_rel);
     if (FramegrabberDetail::acquisitionRunStopped(previous, _activeChannels, _startingChannels))
@@ -3082,7 +3417,8 @@ void Framegrabber::stopChannelHardware(DmaChannel& channel, Fg_Struct* handle)
     }
 }
 
-void Framegrabber::retainDmaMemory(const unsigned int dmaIndex, dma_mem* memory)
+void Framegrabber::retainDmaMemory(const unsigned int dmaIndex, dma_mem* memory,
+                                   const bool userMemoryHead, std::shared_ptr<void> owner)
 {
     if (!memory)
     {
@@ -3094,29 +3430,36 @@ void Framegrabber::retainDmaMemory(const unsigned int dmaIndex, dma_mem* memory)
         log("DMA(" + std::to_string(dmaIndex) + ") already has retained buffer memory.", true);
         return;
     }
-    _retainedDmaMemories[dmaIndex] = memory;
+    _retainedDmaMemories[dmaIndex] = RetainedDmaMemory{memory, userMemoryHead, std::move(owner)};
 }
 
 bool Framegrabber::releaseRetainedDmaMemory(const unsigned int dmaIndex)
 {
     Fg_Struct* handle = nullptr;
     dma_mem* memory = nullptr;
+    bool userMemoryHead = false;
     {
         std::lock_guard<std::mutex> lock(_stateMutex);
         handle = _handle;
         if (const auto retained = _retainedDmaMemories.find(dmaIndex); retained != _retainedDmaMemories.end())
         {
-            memory = retained->second;
+            memory = retained->second.memory;
+            userMemoryHead = retained->second.userMemoryHead;
         }
     }
     if (!memory)
     {
         return true;
     }
+    std::shared_ptr<void> releasedOwner;
     if (!handle)
     {
         std::lock_guard<std::mutex> lock(_stateMutex);
-        _retainedDmaMemories.erase(dmaIndex);
+        if (const auto it = _retainedDmaMemories.find(dmaIndex); it != _retainedDmaMemories.end())
+        {
+            releasedOwner = std::move(it->second.owner);
+            _retainedDmaMemories.erase(it);
+        }
         return true;
     }
     const int stopResult = Fg_stopAcquireEx(handle, static_cast<int>(dmaIndex), memory, 0);
@@ -3128,7 +3471,13 @@ bool Framegrabber::releaseRetainedDmaMemory(const unsigned int dmaIndex)
             true);
         return false;
     }
-    const int freeResult = Fg_FreeMemEx(handle, memory);
+    if (userMemoryHead)
+    {
+        (void)Fg_setStatusEx(handle, FG_UNBLOCK_ALL, 0, dmaIndex, memory);
+    }
+    const int freeResult = userMemoryHead
+        ? Fg_FreeMemHead(handle, memory)
+        : Fg_FreeMemEx(handle, memory);
     if (freeResult != FG_OK)
     {
         log("DMA(" + std::to_string(dmaIndex)
@@ -3137,8 +3486,15 @@ bool Framegrabber::releaseRetainedDmaMemory(const unsigned int dmaIndex)
             true);
         return false;
     }
-    std::lock_guard<std::mutex> lock(_stateMutex);
-    _retainedDmaMemories.erase(dmaIndex);
+    {
+        std::lock_guard<std::mutex> lock(_stateMutex);
+        if (const auto it = _retainedDmaMemories.find(dmaIndex); it != _retainedDmaMemories.end())
+        {
+            releasedOwner = std::move(it->second.owner);
+            _retainedDmaMemories.erase(it);
+        }
+    }
+    releasedOwner.reset();
     return true;
 }
 
@@ -3404,6 +3760,29 @@ FramegrabberDetail::CaptureTransactionAccess::snapshot(Framegrabber& grabber) no
 {
     std::lock_guard<std::mutex> lock(grabber._captureTransactionMutex);
     return grabber._captureTransaction;
+}
+
+void FramegrabberDetail::CaptureTransactionAccess::setFixedBufferHooks(
+    Framegrabber& grabber, FixedBufferHooks hooks)
+{
+    auto slot = std::make_shared<const FixedBufferHooks>(std::move(hooks));
+    std::lock_guard<std::mutex> lock(grabber._captureTransactionMutex);
+    grabber._fixedBufferHooks = std::move(slot);
+}
+
+void FramegrabberDetail::CaptureTransactionAccess::clearFixedBufferHooks(
+    Framegrabber& grabber) noexcept
+{
+    std::lock_guard<std::mutex> lock(grabber._captureTransactionMutex);
+    grabber._fixedBufferHooks.reset();
+}
+
+std::shared_ptr<const FramegrabberDetail::FixedBufferHooks>
+FramegrabberDetail::CaptureTransactionAccess::snapshotFixedBufferHooks(
+    Framegrabber& grabber) noexcept
+{
+    std::lock_guard<std::mutex> lock(grabber._captureTransactionMutex);
+    return grabber._fixedBufferHooks;
 }
 
 void Framegrabber::setDMABufferCount(const std::size_t count)

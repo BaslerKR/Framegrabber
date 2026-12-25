@@ -95,6 +95,33 @@ struct CaptureTransactionSlot
     CaptureTransactionFn fn;
 };
 
+/** @brief Consumer-owned page-aligned buffers registered via Fg_AllocMemHead/Fg_AddMem for ACQ_BLOCK. */
+struct FixedBufferAllocation
+{
+    std::vector<void*> buffers;
+    std::size_t bytes = 0;
+    /** Consumer-owned handle kept alive until Fg_FreeMemHead() finishes. */
+    std::shared_ptr<void> owner;
+};
+
+/** @brief Optional zero-copy fixed-buffer hooks for managed capture mode (ACQ_BLOCK + FG_UNBLOCK). */
+struct FixedBufferHooks
+{
+    std::function<bool(Framegrabber::PixelFormat format, int width, int height)> eligible;
+    std::function<FixedBufferAllocation(
+        unsigned int dmaIndex,
+        std::size_t bytes,
+        std::size_t minCount,
+        std::function<void(std::size_t)> reuse)> acquire;
+    std::function<CaptureTransactionOutcome(
+        const CaptureFrameDescriptor& descriptor,
+        const std::shared_ptr<void>& owner,
+        std::size_t bufferIndex,
+        std::size_t readableBytes,
+        FrameAnomalies& anomalies,
+        bool& deliveredOut)> deliver;
+};
+
 struct CaptureTransactionAccess
 {
     static void enableManagedCaptureMode(Framegrabber& grabber) noexcept;
@@ -103,6 +130,9 @@ struct CaptureTransactionAccess
         CaptureTransactionFn transaction);
     static void clearCaptureTransaction(Framegrabber& grabber) noexcept;
     static std::shared_ptr<const CaptureTransactionSlot> snapshot(Framegrabber& grabber) noexcept;
+    static void setFixedBufferHooks(Framegrabber& grabber, FixedBufferHooks hooks);
+    static void clearFixedBufferHooks(Framegrabber& grabber) noexcept;
+    static std::shared_ptr<const FixedBufferHooks> snapshotFixedBufferHooks(Framegrabber& grabber) noexcept;
 };
 
 } // namespace FramegrabberDetail

@@ -260,4 +260,56 @@ int main()
         assert(built.copyAttempts == 1);
         assert(!built.frame.has_value());
     }
+
+    {
+        // Fixed-buffer eligibility and zero-copy placement, including Mono12 LSB and short-payload tail clearing.
+        using FramegrabberGraphicsFrameAdapter::buildFixedFrame;
+        using FramegrabberGraphicsFrameAdapter::supportsDirectFixedBuffer;
+
+        assert(supportsDirectFixedBuffer(Framegrabber::PixelFormat::Mono8, 64, 64));
+        assert(supportsDirectFixedBuffer(Framegrabber::PixelFormat::Mono16, 64, 64));
+        assert(supportsDirectFixedBuffer(Framegrabber::PixelFormat::RGB24, 64, 64));
+        assert(supportsDirectFixedBuffer(Framegrabber::PixelFormat::YCbCr422_8, 64, 64));
+        assert(!supportsDirectFixedBuffer(Framegrabber::PixelFormat::YCbCr422_8, 63, 64));
+        assert(!supportsDirectFixedBuffer(Framegrabber::PixelFormat::Mono10Packed, 64, 64));
+        assert(!supportsDirectFixedBuffer(Framegrabber::PixelFormat::Mono12Packed, 64, 64));
+        assert(!supportsDirectFixedBuffer(Framegrabber::PixelFormat::Unknown, 64, 64));
+        assert(!supportsDirectFixedBuffer(Framegrabber::PixelFormat::Raw, 64, 64));
+
+        GraphicsFrameBuilder builder;
+        std::uint8_t* const reserved = builder.reserve(16U);
+        assert(reserved != nullptr);
+        std::memset(reserved, 0xCD, 16U);
+        reserved[0] = 0x11U;
+        reserved[1] = 0x02U;
+        reserved[2] = 0x22U;
+        reserved[3] = 0x03U;
+        reserved[4] = 0x33U;
+        reserved[5] = 0x04U;
+
+        FramegrabberDetail::CaptureFrameDescriptor desc;
+        desc.size = 8U;
+        desc.width = 2;
+        desc.height = 2;
+        desc.stride = 4;
+        desc.bitsPerPixel = 12;
+        desc.bytesPerPixel = 2;
+        desc.fgFormat = 16;
+        desc.pixelFormat = Framegrabber::PixelFormat::Mono16;
+        desc.bitAlignment = Framegrabber::BitAlignment::LeastSignificant;
+        desc.frameSeq = 42U;
+
+        std::string reason;
+        const auto outcome = buildFixedFrame(builder, desc, reserved, 16U, 6U, nullptr, &reason);
+        assert(outcome == BuildOutcome::Built);
+        const auto published = builder.publish();
+        assert(published);
+        const GraphicsImage& image = published.value().firstImage()->payload;
+        assert(image.pixelFormat == GraphicsImagePixelFormat::Mono16);
+        assert(image.bitAlignment == GraphicsImageBitAlignment::LeastSignificant);
+        assert(image.declaredMonoSourceBits == 12);
+        assert(image.pixels.data() == reserved); // Zero-copy: exact buffer pointer.
+        assert(image.pixels[0] == 0x11U && image.pixels[5] == 0x04U);
+        assert(image.pixels[6] == 0x00U && image.pixels[7] == 0x00U); // Short-payload tail cleared!
+    }
 }

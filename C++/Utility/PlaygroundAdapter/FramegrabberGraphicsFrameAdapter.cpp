@@ -299,4 +299,126 @@ FrameBuildOutcome buildFrame(
 
     return FrameBuildOutcome::Built;
 }
+
+bool supportsDirectFixedBuffer(
+    const Framegrabber::PixelFormat format, const int width, const int height) noexcept
+{
+    if (width <= 0 || height <= 0) return false;
+    switch (format)
+    {
+    case Framegrabber::PixelFormat::Mono8:
+    case Framegrabber::PixelFormat::Mono16:
+    case Framegrabber::PixelFormat::Mono32:
+    case Framegrabber::PixelFormat::RGB24:
+    case Framegrabber::PixelFormat::BGR24:
+    case Framegrabber::PixelFormat::RGBA32:
+    case Framegrabber::PixelFormat::BGRA32:
+    case Framegrabber::PixelFormat::RGB48:
+    case Framegrabber::PixelFormat::BGR48:
+    case Framegrabber::PixelFormat::RGBA64:
+    case Framegrabber::PixelFormat::BGRA64:
+    case Framegrabber::PixelFormat::BayerGR8:
+    case Framegrabber::PixelFormat::BayerGR16:
+    case Framegrabber::PixelFormat::BayerRG8:
+    case Framegrabber::PixelFormat::BayerRG16:
+    case Framegrabber::PixelFormat::BayerGB8:
+    case Framegrabber::PixelFormat::BayerGB16:
+    case Framegrabber::PixelFormat::BayerBG8:
+    case Framegrabber::PixelFormat::BayerBG16:
+        return true;
+    case Framegrabber::PixelFormat::YCbCr422_8:
+    case Framegrabber::PixelFormat::YCbCr422_8_CbYCrY:
+        return (width & 1) == 0;
+    default:
+        return false;
+    }
+}
+
+FrameBuildOutcome buildFixedFrame(
+    GraphicsFrameBuilder& builder,
+    const FramegrabberDetail::CaptureFrameDescriptor& descriptor,
+    void* const bufferData,
+    const std::size_t bufferBytes,
+    const std::size_t readableBytes,
+    FramegrabberDetail::FrameAnomalies* const /*anomalies*/,
+    std::string* const failureReason)
+{
+    if (!bufferData || bufferBytes == 0U || readableBytes == 0U
+        || !supportsDirectFixedBuffer(descriptor.pixelFormat, descriptor.width, descriptor.height))
+    {
+        if (failureReason) *failureReason = "The DMA frame does not match the fixed buffer layout.";
+        return FrameBuildOutcome::Unusable;
+    }
+
+    const GraphicsImagePixelFormat format = ::graphicsPixelFormat(descriptor.pixelFormat);
+    const std::size_t minimumRow = GraphicsImageValidation::minimumRowBytes(format, descriptor.width);
+    const std::size_t stride = descriptor.stride > 0 ? static_cast<std::size_t>(descriptor.stride) : minimumRow;
+    if (minimumRow == 0U || stride < minimumRow
+        || !layoutAddressable(stride, static_cast<std::size_t>(descriptor.height)))
+    {
+        if (failureReason) *failureReason = "The DMA frame stride does not match the fixed buffer layout.";
+        return FrameBuildOutcome::Unusable;
+    }
+    const std::size_t layoutBytes = stride * static_cast<std::size_t>(descriptor.height);
+    if (layoutBytes > bufferBytes)
+    {
+        if (failureReason) *failureReason = "The DMA frame layout exceeds the fixed buffer size.";
+        return FrameBuildOutcome::Unusable;
+    }
+
+    GraphicsImageSource source;
+    source.data = bufferData;
+    source.width = descriptor.width;
+    source.height = descriptor.height;
+    source.format = format;
+    source.stride = static_cast<int>(stride);
+    // Exact DMA bytes written; GraphicsFrameBuilder clears any short-payload tail and row padding.
+    source.bytes = (std::min)(readableBytes, layoutBytes);
+    source.conversion = GraphicsImageConversion::Copy;
+    if (format == GraphicsImagePixelFormat::Mono16
+        && descriptor.bitsPerPixel > 8 && descriptor.bitsPerPixel < 16)
+    {
+        source.significantBits = static_cast<std::uint8_t>(descriptor.bitsPerPixel);
+    }
+
+    auto image = builder.addImage("image", source, "Image");
+    image->bitsPerPixel = descriptor.bitsPerPixel;
+    image->sourceFormat = descriptor.fgFormat;
+    image->bitAlignment = ::graphicsBitAlignment(descriptor.bitAlignment);
+    image->frameSequence = descriptor.frameSeq;
+
+    GraphicsCaptureInfo& capture = image.capture();
+    if (descriptor.captureFacts.timestampTicks)
+    {
+        capture.time.ticks = *descriptor.captureFacts.timestampTicks;
+        capture.time.clock = GraphicsClock::Device;
+    }
+    if (descriptor.captureFacts.timestampFrequency)
+    {
+        capture.time.ticksPerSecond = *descriptor.captureFacts.timestampFrequency;
+    }
+    capture.camera.vendor = descriptor.camera.vendor;
+    capture.camera.model = descriptor.camera.model;
+    capture.camera.serialNumber = descriptor.camera.serialNumber;
+    if (descriptor.camera.exposureTimeUs)
+    {
+        capture.attributes.setReal(GraphicsAttributeName::ExposureTime, *descriptor.camera.exposureTimeUs, "us");
+    }
+
+    GraphicsFrameMetadata& metadata = builder.metadata();
+    if (descriptor.captureFacts.frameId)
+    {
+        metadata.frameId = std::to_string(*descriptor.captureFacts.frameId);
+        metadata.frameIndex = *descriptor.captureFacts.frameId;
+    }
+    if (descriptor.captureFacts.imageTag)
+    {
+        metadata.attributes.setInteger(
+            "framegrabber.imageTag", static_cast<std::int64_t>(*descriptor.captureFacts.imageTag));
+    }
+    metadata.attributes.setInteger(
+        "framegrabber.captureSequence", static_cast<std::int64_t>(descriptor.frameSeq));
+
+    return FrameBuildOutcome::Built;
+}
 } // namespace FramegrabberGraphicsFrameAdapter

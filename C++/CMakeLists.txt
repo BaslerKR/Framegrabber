@@ -238,6 +238,13 @@ if(FRAMEGRABBER_BUILD_HARDWARE_TESTS)
         LABELS "hardware;framegrabber"
         SKIP_RETURN_CODE 77
         TIMEOUT 180)
+    add_executable(FramegrabberFixedBufferHardwareTest Tests/FixedBufferHardwareTest.cpp)
+    target_link_libraries(FramegrabberFixedBufferHardwareTest PRIVATE Framegrabber::Framegrabber)
+    add_test(NAME FramegrabberFixedBufferHardwareTest COMMAND FramegrabberFixedBufferHardwareTest)
+    set_tests_properties(FramegrabberFixedBufferHardwareTest PROPERTIES
+        LABELS "hardware;framegrabber"
+        SKIP_RETURN_CODE 77
+        TIMEOUT 120)
 endif()
 
 message(STATUS "[Framegrabber] Basler Frame Grabber SDK root: ${BASLER_FG_SDK_DIR}")
@@ -257,7 +264,8 @@ if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.25)
             framegrabber_connection_watch_test
             framegrabber_graphics_image_adapter_test
             framegrabber_camera_xml_test
-            FramegrabberHardwareSmokeTest)
+            FramegrabberHardwareSmokeTest
+            FramegrabberFixedBufferHardwareTest)
         if(TEST ${framegrabber_test})
             set(framegrabber_test_env "QT_QPA_PLATFORM=set:offscreen")
             if(WIN32 AND BASLER_FG_SDK_DIR)

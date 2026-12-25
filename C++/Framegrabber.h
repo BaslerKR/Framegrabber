@@ -38,6 +38,7 @@ namespace FramegrabberDetail
 struct CaptureCameraFacts;
 struct CaptureTransactionAccess;
 struct CaptureTransactionSlot;
+struct FixedBufferHooks;
 }
 
 class Framegrabber
@@ -550,12 +551,19 @@ private:
     std::size_t _dmaBufferCount = 6;
     std::mutex _captureTransactionMutex;
     std::shared_ptr<const FramegrabberDetail::CaptureTransactionSlot> _captureTransaction;
+    std::shared_ptr<const FramegrabberDetail::FixedBufferHooks> _fixedBufferHooks;
     std::atomic<bool> _managedCaptureMode{false};
     std::vector<std::unique_ptr<DmaChannel>> _channels;
     /** @brief Hardware stop failures of the current run, reported by stop(); guarded by its own mutex. */
     FramegrabberStopSequence::Collector _stopFailures;
+    struct RetainedDmaMemory
+    {
+        dma_mem* memory = nullptr;
+        bool userMemoryHead = false;
+        std::shared_ptr<void> owner;
+    };
     /** @brief DMA memory kept after a failed stop; guarded by _stateMutex, released before the next grab. */
-    std::map<unsigned int, dma_mem*> _retainedDmaMemories;
+    std::map<unsigned int, RetainedDmaMemory> _retainedDmaMemories;
     std::vector<CameraEntry> _cxpCameras;
     std::vector<AppletInfo> _appletCatalog;
     std::uint64_t _connectionGeneration = 0;
@@ -656,7 +664,8 @@ private:
     [[nodiscard]] bool boardAnswers() const;
     /** @brief Stops one channel's hardware in documented order (camera stream, then DMA). */
     void stopChannelHardware(DmaChannel& channel, Fg_Struct* handle);
-    void retainDmaMemory(unsigned int dmaIndex, dma_mem* memory);
+    void retainDmaMemory(unsigned int dmaIndex, dma_mem* memory,
+                         bool userMemoryHead = false, std::shared_ptr<void> owner = {});
     /** @brief Retries stop+free for memory kept after a failed stop; true when released. */
     bool releaseRetainedDmaMemory(unsigned int dmaIndex);
     void clearAppletFeatureModels();

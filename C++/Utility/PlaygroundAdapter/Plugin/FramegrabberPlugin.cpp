@@ -382,6 +382,32 @@ protected:
             *m_grabber, [this](const FramegrabberDetail::CaptureFrameDescriptor& descriptor,
                                FramegrabberDetail::CaptureCopyGate& gate) { return captureFrame(descriptor, gate); });
 
+        FramegrabberDetail::FixedBufferHooks fixedHooks;
+        fixedHooks.eligible = [](const Framegrabber::PixelFormat format, const int width, const int height) {
+            return FramegrabberGraphicsFrameAdapter::supportsDirectFixedBuffer(format, width, height);
+        };
+        fixedHooks.acquire = [this](const unsigned int dmaIndex, const std::size_t bytes,
+                                    const std::size_t minCount, std::function<void(std::size_t)> reuse) {
+            FramegrabberDetail::FixedBufferAllocation alloc;
+            auto owned = std::make_shared<playground::FrameBuffers>(
+                frameBuffers(bytes, minCount, std::move(reuse), dmaIndex));
+            if (!*owned) return alloc;
+            alloc.bytes = owned->bytes();
+            alloc.buffers.reserve(owned->size());
+            for (std::size_t i = 0U; i < owned->size(); ++i) alloc.buffers.push_back(owned->data(i));
+            alloc.owner = std::move(owned);
+            return alloc;
+        };
+        fixedHooks.deliver = [this](const FramegrabberDetail::CaptureFrameDescriptor& descriptor,
+                                    const std::shared_ptr<void>& owner,
+                                    const std::size_t bufferIndex,
+                                    const std::size_t readableBytes,
+                                    FramegrabberDetail::FrameAnomalies& anomalies,
+                                    bool& deliveredOut) {
+            return captureFixedFrame(descriptor, owner, bufferIndex, readableBytes, anomalies, deliveredOut);
+        };
+        FramegrabberDetail::CaptureTransactionAccess::setFixedBufferHooks(*m_grabber, std::move(fixedHooks));
+
         m_statusCallback = m_grabber->registerStatusCallback(
             [this](const Framegrabber::Status status, bool) {
                 if (status == Framegrabber::GrabbingStatus || status == Framegrabber::ConnectionStatus
@@ -438,6 +464,7 @@ protected:
                 log(playground::LogLevel::Warning,
                     stopError.empty() ? "Frame grabber stop failed." : stopError);
             }
+            FramegrabberDetail::CaptureTransactionAccess::clearFixedBufferHooks(*m_grabber);
             FramegrabberDetail::CaptureTransactionAccess::clearCaptureTransaction(*m_grabber);
             if (m_captureEndedCallback != 0) m_grabber->deregisterCaptureEndedCallback(m_captureEndedCallback);
             if (m_nodeCallback != 0) m_grabber->deregisterNodeUpdatedCallback(m_nodeCallback);
@@ -524,6 +551,68 @@ private:
     }
 
     // Frames ------------------------------------------------------------------
+
+    [[nodiscard]] Outcome captureFixedFrame(
+        const FramegrabberDetail::CaptureFrameDescriptor& descriptor,
+        const std::shared_ptr<void>& owner,
+        const std::size_t bufferIndex,
+        const std::size_t readableBytes,
+        FramegrabberDetail::FrameAnomalies& anomalies,
+        bool& deliveredOut)
+    {
+        deliveredOut = false;
+        if (m_stopping.load(std::memory_order_acquire)) return Outcome::AbortedStop;
+        const auto* const buffers = static_cast<const playground::FrameBuffers*>(owner.get());
+        if (!buffers || bufferIndex >= buffers->size()) return Outcome::DroppedInvalidOrFailed;
+        void* const bufferData = buffers->data(bufferIndex);
+        if (!bufferData) return Outcome::DroppedInvalidOrFailed;
+
+        const std::string where = "DMA(" + std::to_string(descriptor.dmaIndex) + ") ";
+        try
+        {
+            auto builder = frameBuilder(*buffers, bufferIndex, descriptor.dmaIndex);
+            std::string failure;
+            const auto outcome = FramegrabberGraphicsFrameAdapter::buildFixedFrame(
+                builder, descriptor, bufferData, buffers->bytes(), readableBytes, &anomalies, &failure);
+            using BuildOutcome = FramegrabberGraphicsFrameAdapter::FrameBuildOutcome;
+            if (outcome == BuildOutcome::Unusable)
+            {
+                frameFailed(where + failure, descriptor.dmaIndex);
+                return Outcome::DroppedInvalidOrFailed;
+            }
+            auto published = builder.publish();
+            if (!published)
+            {
+                // A failed publish() does not consume a fixed buffer; reuse() will not run.
+                (void)deliver(published, descriptor.dmaIndex);
+                switch (published.error())
+                {
+                case GraphicsFrameError::NoReadyCredit:
+                case GraphicsFrameError::ClassRefused:
+                case GraphicsFrameError::ClassNotPrepared:
+                case GraphicsFrameError::Capacity:
+                    return Outcome::DroppedStorageRefused;
+                default:
+                    return Outcome::DroppedInvalidOrFailed;
+                }
+            }
+            // Valid fixed-buffer frame passed to deliver(): Playground invokes reuse(bufferIndex) once.
+            deliveredOut = true;
+            if (deliver(published, descriptor.dmaIndex)) return Outcome::Delivered;
+            return m_stopping.load(std::memory_order_acquire) ? Outcome::AbortedStop
+                                                              : Outcome::DroppedStorageRefused;
+        }
+        catch (const std::exception& error)
+        {
+            frameFailed(where + "frame failed: " + error.what(), descriptor.dmaIndex);
+            return Outcome::DroppedInvalidOrFailed;
+        }
+        catch (...)
+        {
+            frameFailed(where + "frame failed with an unknown exception.", descriptor.dmaIndex);
+            return Outcome::DroppedInvalidOrFailed;
+        }
+    }
 
     [[nodiscard]] Outcome captureFrame(const FramegrabberDetail::CaptureFrameDescriptor& descriptor,
                                        FramegrabberDetail::CaptureCopyGate& gate)

@@ -71,4 +71,22 @@ enum class FrameBuildOutcome
     const FramegrabberDetail::CaptureFrameDescriptor& descriptor,
     FramegrabberDetail::CaptureCopyGate& copyGate,
     std::string* failureReason = nullptr);
+
+/** @brief True when @p format and geometry match a GraphicsEngine layout directly with no copy/unpacking. */
+[[nodiscard]] bool supportsDirectFixedBuffer(
+    Framegrabber::PixelFormat format, int width, int height) noexcept;
+
+/**
+ * @brief Completes a zero-copy frame already written by DMA into a fixed buffer.
+ *
+ * Unwritten bytes (short payloads or row padding) are cleared in place by @p builder.
+ */
+[[nodiscard]] FrameBuildOutcome buildFixedFrame(
+    GraphicsFrameBuilder& builder,
+    const FramegrabberDetail::CaptureFrameDescriptor& descriptor,
+    void* bufferData,
+    std::size_t bufferBytes,
+    std::size_t readableBytes,
+    FramegrabberDetail::FrameAnomalies* anomalies = nullptr,
+    std::string* failureReason = nullptr);
 } // namespace FramegrabberGraphicsFrameAdapter
