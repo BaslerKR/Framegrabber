@@ -3135,15 +3135,12 @@ void Framegrabber::finishChannel(DmaChannel& channel)
             std::lock_guard<std::mutex> resourceLock(channel.resourceMutex);
             if (handle && channel.memory)
             {
-                if (channel.userMemoryHead)
-                {
-                    (void)Fg_setStatusEx(handle, FG_UNBLOCK_ALL, 0, channel.index, channel.memory);
-                }
                 if (FramegrabberStopSequence::shouldKeepDmaMemory(channel.dmaStopFailed))
                 {
                     // The DMA may still write to this memory, and Fg_FreeMemEx / Fg_FreeMemHead
                     // refuses while a transfer is active. Keep the handle (and any user buffer
-                    // owner) for the retry before the next start instead of freeing it.
+                    // owner) for the retry before the next start instead of freeing it. The buffers
+                    // stay blocked: somebody may still read a frame that such a DMA would overwrite.
                     log("DMA(" + std::to_string(channel.index)
                             + ") buffer memory is kept because the DMA stop failed; "
                               "it is released before the next start.",
@@ -3154,6 +3151,10 @@ void Framegrabber::finishChannel(DmaChannel& channel)
                 }
                 else
                 {
+                    if (channel.userMemoryHead)
+                    {
+                        (void)Fg_setStatusEx(handle, FG_UNBLOCK_ALL, 0, channel.index, channel.memory);
+                    }
                     const char* const freeName = channel.userMemoryHead ? "Fg_FreeMemHead" : "Fg_FreeMemEx";
                     const int freeResult = channel.userMemoryHead
                         ? Fg_FreeMemHead(handle, channel.memory)
