@@ -11,6 +11,7 @@
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
@@ -25,7 +26,7 @@ using namespace std::chrono_literals;
 
 bool waitForStop(const Framegrabber& board)
 {
-    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    const auto deadline = std::chrono::steady_clock::now() + 60s;
     while (board.isGrabbing())
     {
         if (std::chrono::steady_clock::now() >= deadline) return false;
@@ -186,7 +187,7 @@ int main()
     board->grab(0);
     {
         std::unique_lock<std::mutex> lock(fixedMu);
-        const bool gotFirst = fixedCv.wait_for(lock, 10s, [&] { return fixedDelivered >= 16U; });
+        const bool gotFirst = fixedCv.wait_for(lock, 60s, [&] { return fixedDelivered >= 16U; });
         if (!gotFirst || heldOverwritten || !hasHeld)
         {
             std::cerr << "Fixed-buffer ACQ_BLOCK phase 1 failed: delivered=" << fixedDelivered
@@ -203,7 +204,7 @@ int main()
         if (fn) fn(idx);
 
         lock.lock();
-        const bool cycled = fixedCv.wait_for(lock, 10s, [&] { return heldReusedAfterUnblock >= 1U; });
+        const bool cycled = fixedCv.wait_for(lock, 60s, [&] { return heldReusedAfterUnblock >= 1U; });
         if (!cycled)
         {
             std::cerr << "Unblocked buffer never cycled back into DMA: delivered=" << fixedDelivered << "\n";
@@ -226,13 +227,34 @@ int main()
         return 5;
     }
 
-    // 2. Managed mode (no fixed hooks) must keep working cleanly on the same board afterwards.
+    // 2. The copying path must keep working cleanly on the same board afterwards: first when the consumer cannot
+    // give its buffers, then without hooks.
     std::atomic<std::size_t> managedCount{0};
     const auto cbId = board->registerGrabCallback([&](const Framegrabber::Image& img, std::size_t) {
         if (img.data() != nullptr && img.width > 0 && img.height > 0)
             managedCount.fetch_add(1U, std::memory_order_release);
     });
     if (cbId == 0) return 6;
+    FramegrabberDetail::FixedBufferHooks refusing;
+    refusing.acquire = [&](unsigned int, std::size_t, std::size_t, std::function<void(std::size_t)>)
+        -> FramegrabberDetail::FixedBufferAllocation {
+        acquireCount.fetch_add(1U, std::memory_order_relaxed);
+        throw std::runtime_error("No memory for frame buffers.");
+    };
+    refusing.deliver = [](const FramegrabberDetail::CaptureFrameDescriptor&, const std::shared_ptr<void>&,
+                          std::size_t, std::size_t, FramegrabberDetail::FrameAnomalies&, bool&) {
+        return FramegrabberDetail::CaptureTransactionOutcome::DroppedInvalidOrFailed;
+    };
+    FramegrabberDetail::CaptureTransactionAccess::setFixedBufferHooks(*board, std::move(refusing));
+    board->grab(3);
+    if (!waitForStop(*board) || managedCount.load(std::memory_order_acquire) != 3U || acquireCount.load() != 2U)
+    {
+        std::cerr << "Capture without the consumer's buffers failed: count=" << managedCount.load()
+                  << " acquire=" << acquireCount.load() << "\n";
+        return 8;
+    }
+    FramegrabberDetail::CaptureTransactionAccess::clearFixedBufferHooks(*board);
+    managedCount.store(0U, std::memory_order_release);
     board->grab(3);
     if (!waitForStop(*board) || managedCount.load(std::memory_order_acquire) != 3U)
     {

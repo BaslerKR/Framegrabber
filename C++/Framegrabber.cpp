@@ -2209,24 +2209,40 @@ void Framegrabber::startChannel(const unsigned int dmaIndex, const std::size_t f
         state->handle = handle;
         state->dmaIndex = dmaIndex;
         std::weak_ptr<DmaChannel::FixedState> weakState(state);
-        auto alloc = fixedHooks->acquire(
-            dmaIndex, slotBytes, bufferCount,
-            [weakState](const std::size_t bufferIndex) {
-                const auto live = weakState.lock();
-                if (!live) return;
-                std::lock_guard<std::mutex> lock(live->mu);
-                if (!live->active || !live->handle || !live->memory
-                    || bufferIndex >= live->blockedPic.size())
-                {
-                    return;
-                }
-                const frameindex_t pic = live->blockedPic[bufferIndex];
-                if (pic <= 0) return;
-                live->blockedPic[bufferIndex] = 0;
-                // Keep live->mu across the leaf SDK unblock call so teardown cannot Fg_FreeMemHead
-                // while FG_UNBLOCK is still referencing live->memory.
-                (void)Fg_setStatusEx(live->handle, FG_UNBLOCK, pic, live->dmaIndex, live->memory);
-            });
+        const auto reuse = [weakState](const std::size_t bufferIndex) {
+            const auto live = weakState.lock();
+            if (!live) return;
+            std::lock_guard<std::mutex> lock(live->mu);
+            if (!live->active || !live->handle || !live->memory
+                || bufferIndex >= live->blockedPic.size())
+            {
+                return;
+            }
+            const frameindex_t pic = live->blockedPic[bufferIndex];
+            if (pic <= 0) return;
+            live->blockedPic[bufferIndex] = 0;
+            // Keep live->mu across the leaf SDK unblock call so teardown cannot Fg_FreeMemHead
+            // while FG_UNBLOCK is still referencing live->memory.
+            (void)Fg_setStatusEx(live->handle, FG_UNBLOCK, pic, live->dmaIndex, live->memory);
+        };
+        // Whatever keeps the consumer's buffers from being used, this DMA can still run with its own.
+        std::string refusal = "the consumer gave no usable buffers";
+        FramegrabberDetail::FixedBufferAllocation alloc;
+        try
+        {
+            alloc = fixedHooks->acquire(dmaIndex, slotBytes, bufferCount, reuse);
+            state->blockedPic.assign(alloc.buffers.size(), 0);
+        }
+        catch (const std::exception& exception)
+        {
+            alloc = {};
+            refusal = exception.what();
+        }
+        catch (...)
+        {
+            alloc = {};
+            refusal = "unknown exception";
+        }
 
         bool valid = !alloc.buffers.empty()
             && alloc.buffers.size() >= bufferCount
@@ -2266,7 +2282,6 @@ void Framegrabber::startChannel(const unsigned int dmaIndex, const std::size_t f
                 {
                     state->memory = head;
                     state->bases = std::move(alloc.buffers);
-                    state->blockedPic.assign(state->bases.size(), 0);
                     memory = head;
                     usingFixedBuffers = true;
                     fixedState = std::move(state);
@@ -2275,12 +2290,19 @@ void Framegrabber::startChannel(const unsigned int dmaIndex, const std::size_t f
                 }
                 else
                 {
+                    refusal = "Fg_AddMem: " + safeString(Fg_getErrorDescription(nullptr, Fg_getLastErrorNumber(nullptr)));
                     Fg_FreeMemHead(handle, head);
                 }
+            }
+            else
+            {
+                refusal = "Fg_AllocMemHead: " + safeString(Fg_getErrorDescription(nullptr, Fg_getLastErrorNumber(nullptr)));
             }
         }
         if (!usingFixedBuffers)
         {
+            log("DMA(" + std::to_string(dmaIndex) + ") cannot write into the consumer's buffers, so frames are copied: "
+                    + refusal, true);
             {
                 std::lock_guard<std::mutex> lock(state->mu);
                 state->active = false;
