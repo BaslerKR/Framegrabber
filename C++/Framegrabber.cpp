@@ -2547,7 +2547,7 @@ void Framegrabber::startChannel(const unsigned int dmaIndex, const std::size_t f
                     }
                     watch.frameArrived(Watch::Clock::now());
 
-                    const auto imageNumber = managedMode ? imageNumberOf(picture) : std::nullopt;
+                    const auto imageNumber = managedMode || usingFixedBuffers ? imageNumberOf(picture) : std::nullopt;
                     if (usingFixedBuffers)
                     {
                         // While every buffer is blocked the board drops images without giving them a picture number.
