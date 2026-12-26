@@ -32,11 +32,11 @@ enum class FrameAnomalyReason : std::uint8_t
     RowSmallerThanPixel,
     /** Rows are padded or narrower than configured; the delivered width was published. */
     GeometryNarrowed,
-    /** The pixel format has no GraphicsEngine layout; the nearest format by bit depth was used. */
+    /** Historical reason retained for stable diagnostic indexing; the canonical adapter does not guess a format. */
     UnknownFormatMapped,
-    /** No GraphicsEngine format fits; the raw bytes were published as Mono8. */
+    /** No supported typed image fits; the original readable source component is published without an image. */
     UnknownFormatRaw,
-    /** Width, height or stride was unusable; the raw bytes were published as Mono8 rows. */
+    /** Width, height or stride was unusable for a typed image; original bytes are retained without inventing rows. */
     InvalidGeometryRaw,
     /** The source stride is below the format's row size; rows were copied into a wider stride. */
     StridePadded,
