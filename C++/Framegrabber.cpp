@@ -2347,7 +2347,7 @@ void Framegrabber::startChannel(const unsigned int dmaIndex, const std::size_t f
     {
         channelPtr->thread = std::thread(
             [this, channelPtr, handle, frames, width, height, sdkFormat, pixelFormat, pixelBits,
-             reportedPixelBits, frameBytes,
+             reportedPixelBits, sdkPixelBits, frameBytes,
              bufferCount = activeBufferCount, managedMode, usingFixedBuffers, fixedState, fixedHooks]
             {
                 const unsigned int dmaIndex = channelPtr->index;
@@ -2612,10 +2612,15 @@ void Framegrabber::startChannel(const unsigned int dmaIndex, const std::size_t f
                             _frameSeq.fetch_add(1, std::memory_order_acq_rel) + 1;
                         FramegrabberDetail::CaptureFrameDescriptor descriptor;
                         descriptor.size = payloadBytes;
+                        descriptor.readableBytes = payloadLayout.readable;
+                        if (payloadInput.transferKnown)
+                            descriptor.reportedTransferBytes = payloadInput.transferLength;
+                        descriptor.reportedWidth = width;
                         descriptor.width = imageWidth;
                         descriptor.height = height;
                         descriptor.stride = static_cast<int>(payloadStride);
                         descriptor.bitsPerPixel = reportedPixelBits;
+                        if (sdkPixelBits > 0) descriptor.reportedPixelBits = sdkPixelBits;
                         descriptor.fgFormat = sdkFormat;
                         descriptor.pixelFormat = pixelFormat;
                         descriptor.dmaIndex = dmaIndex;
@@ -2744,10 +2749,15 @@ void Framegrabber::startChannel(const unsigned int dmaIndex, const std::size_t f
                             _frameSeq.fetch_add(1, std::memory_order_acq_rel) + 1;
                         FramegrabberDetail::CaptureFrameDescriptor descriptor;
                         descriptor.size = payloadBytes;
+                        descriptor.readableBytes = payloadLayout.readable;
+                        if (payloadInput.transferKnown)
+                            descriptor.reportedTransferBytes = payloadInput.transferLength;
+                        descriptor.reportedWidth = width;
                         descriptor.width = imageWidth;
                         descriptor.height = height;
                         descriptor.stride = static_cast<int>(payloadStride);
                         descriptor.bitsPerPixel = reportedPixelBits;
+                        if (sdkPixelBits > 0) descriptor.reportedPixelBits = sdkPixelBits;
                         descriptor.fgFormat = sdkFormat;
                         descriptor.pixelFormat = pixelFormat;
                         descriptor.dmaIndex = dmaIndex;

@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <optional>
 
 namespace FramegrabberDetail
 {
@@ -23,9 +24,12 @@ namespace FramegrabberDetail
 /**
  * @brief Fitted SDK DMA frame descriptor passed synchronously before sample copy.
  *
- * `size`, `width`, `height` and `stride` describe the layout fitted to the bytes the device
- * delivered; `bitsPerPixel` is the SDK-reported depth and is zero when the SDK reported none.
- * `pixelFormat` may be Unknown or a format without a GraphicsEngine layout; the consumer fits it.
+ * `size`, `width`, `height` and `stride` describe the planned presentation layout.
+ * `readableBytes` is the addressable source extent used by the copy gate, not the size of
+ * the planned layout. `reportedTransferBytes` is present only when the SDK provided the
+ * transfer length; `reportedWidth` keeps FG_WIDTH even when the presentation was narrowed.
+ * `bitsPerPixel` is the resolved source depth; `reportedPixelBits` keeps the actual
+ * SDK response separate from the nominal format fallback.
  */
 struct CaptureFrameDescriptor
 {
@@ -42,6 +46,10 @@ struct CaptureFrameDescriptor
     CaptureFrameFacts captureFacts;
     /** The camera of this DMA; empty without camera control. */
     CaptureCameraFacts camera;
+    std::size_t readableBytes = 0U;
+    std::optional<std::size_t> reportedTransferBytes;
+    int reportedWidth = 0;
+    std::optional<int> reportedPixelBits;
 };
 
 /** @brief Destination layout the consumer fitted for one frame copy. */
