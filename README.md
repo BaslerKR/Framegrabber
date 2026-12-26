@@ -16,7 +16,7 @@ Framegrabber is a C++17 acquisition library for Basler frame grabber boards. It 
 - CMake 3.16 or newer and a C++17 compiler.
 - A Basler Frame Grabber SDK installation containing the FgLib5, ClSerSis, SisoIoLib, SisoPlatform, and SisoGenicamLib CMake packages.
 - `BASLER_FG_SDK_DIR` when the SDK is not installed in a searched default location.
-- An installed Plugin SDK when `FRAMEGRABBER_BUILD_PLAYGROUND_PLUGIN=ON`. Qt is needed only to build the SDK runtime part of the plugin; plugin code and CMake never mention Qt. The plugin package links no Qt Widgets, `Playground::UI` (DesignSystem) library or OpenGL.
+- An installed Plugin SDK when `FRAMEGRABBER_BUILD_PLAYGROUND_PLUGIN=ON`. The SDK is source-only; neither the plugin nor the SDK runtime source compiled into it requires a Qt kit. The plugin package links no Qt Widgets, `Playground::UI` (DesignSystem) library or OpenGL.
 
 Operating-system and board support are defined by the installed SDK and driver. Do not infer hardware support from compilation alone.
 
@@ -200,21 +200,22 @@ Validate applet loading, every active DMA channel, payload size and pixel format
 ## Installed consumer SDK plugin build
 
 Build the existing plugin project using this repository, an installed Plugin
-SDK, the matching Qt kit and its vendor SDK. No consumer source tree or
-renderer is needed. The plugin switch enables its owning adapter and vendor SDK
+SDK and the Basler Frame Grabber SDK. No consumer source tree, renderer
+or Qt kit is needed for this plugin build. Separate vendor tools may have
+their own requirements. The plugin switch enables its owning adapter and vendor SDK
 implementation. The package has no theme dependency.
 
 ```sh
-cmake -S C++ -B build/plugin -DCMAKE_PREFIX_PATH="<PluginSDK>;<Qt-prefix>" -DCMAKE_CONFIGURATION_TYPES=Release -DCMAKE_BUILD_TYPE=Release -DFRAMEGRABBER_BUILD_PLAYGROUND_PLUGIN=ON -DFRAMEGRABBER_BUILD_TESTS=ON
+cmake -S C++ -B build/plugin -DCMAKE_PREFIX_PATH="<PluginSDK>" -DCMAKE_CONFIGURATION_TYPES=Release -DCMAKE_BUILD_TYPE=Release -DFRAMEGRABBER_BUILD_PLAYGROUND_PLUGIN=ON -DFRAMEGRABBER_BUILD_TESTS=ON
 cmake --build build/plugin --config Release --parallel 4
 ctest --test-dir build/plugin -C Release --output-on-failure
 cmake --build build/plugin --config Release --target FramegrabberPluginPackageStage
 ```
 
 Supply the existing vendor SDK options when it is not in the documented default
-location. This repository alone, plus the installed Plugin SDK, the Qt version
-recorded in the SDK identity and the vendor SDK, is enough to configure, build,
-stage and run the hardware-free tests (`ctest` with `QT_QPA_PLATFORM=offscreen`);
+location. This repository alone, plus the installed Plugin SDK and the vendor SDK, is
+enough to configure, build, stage and run the hardware-free tests (`ctest`;
+the existing test environment can still set `QT_QPA_PLATFORM=offscreen`);
 no Playground checkout is involved. The generated package is `build/plugin/packages/Release/plugins/<id>/current`
 on multi-configuration generators and retains the module-owned runtime layout.
 It includes the manifest, icon and SDK identity. Staging reconciles only this
