@@ -5353,30 +5353,18 @@ int Framegrabber::bitsPerPixel(const PixelFormat pixelFormat)
     case PixelFormat::BayerRG8:
     case PixelFormat::BayerGB8:
     case PixelFormat::BayerBG8:
-    case PixelFormat::BiColorRGBG8:
-    case PixelFormat::BiColorGRGB8:
-    case PixelFormat::BiColorBGRG8:
-    case PixelFormat::BiColorGBGR8:
         return 8;
     case PixelFormat::Mono10:
     case PixelFormat::BayerGR10:
     case PixelFormat::BayerRG10:
     case PixelFormat::BayerGB10:
     case PixelFormat::BayerBG10:
-    case PixelFormat::BiColorRGBG10:
-    case PixelFormat::BiColorGRGB10:
-    case PixelFormat::BiColorBGRG10:
-    case PixelFormat::BiColorGBGR10:
         return 10;
     case PixelFormat::Mono12:
     case PixelFormat::BayerGR12:
     case PixelFormat::BayerRG12:
     case PixelFormat::BayerGB12:
     case PixelFormat::BayerBG12:
-    case PixelFormat::BiColorRGBG12:
-    case PixelFormat::BiColorGRGB12:
-    case PixelFormat::BiColorBGRG12:
-    case PixelFormat::BiColorGBGR12:
         return 12;
     case PixelFormat::Mono14:
     case PixelFormat::BayerGR14:
@@ -5389,9 +5377,23 @@ int Framegrabber::bitsPerPixel(const PixelFormat pixelFormat)
     case PixelFormat::BayerRG16:
     case PixelFormat::BayerGB16:
     case PixelFormat::BayerBG16:
+    // A BiColor pixel has two samples: green, and red or blue in turn.
+    case PixelFormat::BiColorRGBG8:
+    case PixelFormat::BiColorGRGB8:
+    case PixelFormat::BiColorBGRG8:
+    case PixelFormat::BiColorGBGR8:
     case PixelFormat::YCbCr422_8:
     case PixelFormat::YCbCr422_8_CbYCrY:
         return 16;
+    case PixelFormat::BiColorRGBG10:
+    case PixelFormat::BiColorGRGB10:
+    case PixelFormat::BiColorBGRG10:
+    case PixelFormat::BiColorGBGR10:
+        return 20;
+    case PixelFormat::BiColorRGBG12:
+    case PixelFormat::BiColorGRGB12:
+    case PixelFormat::BiColorBGRG12:
+    case PixelFormat::BiColorGBGR12:
     case PixelFormat::RGB24:
     case PixelFormat::BGR24:
         return 24;
