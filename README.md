@@ -149,6 +149,17 @@ Acquisition uses `Fg_AcquireEx(..., ACQ_STANDARD, ...)` with `setDMABufferCount(
 - With the buffers of the consumer (`Fg_AddMem`, `ACQ_BLOCK`) frames arrive in order and nothing is overwritten. While every buffer is in use the board drops the images that arrive. Its picture numbers do not show them, so they are counted as `skipped` from the gap in `FG_IMAGE_NUMBER` when the next frame arrives.
 - A wait result other than the short wait timeout (for example `FG_TRANSFER_NOT_ACTIVE` after the driver's `FG_TIMEOUT`) ends that DMA worker.
 
+**High-rate startup limitation.** In the Windows imaFlex internal-pattern measurements
+reported in [Playground #1222](https://github.com/Minu-Park/Playground/issues/1222)
+(about 3,280 images/s, no physical camera), the first blocking image wait
+after each acquisition start took about 300 ms. The board was already
+receiving images during that wait. About 920 images were counted as skipped
+at startup with consumer-provided buffers and about 1,000 with the copying
+path; later in a run, 0 to 2 were skipped. The delay also occurred with the
+board left open between captures. Delaying the first wait did not remove it.
+These measurements do not establish startup loss or first-frame latency
+for a free-running or triggered CXP camera.
+
 Stopping follows the SDK order: the CXP camera stream (`Sgc_stopAcquisition`) stops first, then the DMA (`Fg_stopAcquireEx`). After that the buffers are freed (`Fg_FreeMemEx`). A failed stop step is collected per run, logged, and reported once by `stop()` after the cleanup finishes; the Playground plugin throws it from its stop after a Single as well. Buffer memory whose DMA did not stop is kept and released before the next start instead of being freed while the board may still write to it.
 
 The optional log callback of the `FramegrabberSystem` constructor receives every
