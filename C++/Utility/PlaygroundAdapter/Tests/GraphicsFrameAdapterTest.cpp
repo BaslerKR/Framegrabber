@@ -49,6 +49,7 @@ private:
 };
 
 using BuildOutcome = FramegrabberGraphicsFrameAdapter::FrameBuildOutcome;
+using Anomaly = FramegrabberDetail::FrameAnomalyReason;
 
 struct Built
 {
@@ -58,7 +59,7 @@ struct Built
     int copyAttempts = 0;
     const std::uint8_t* originalDestination = nullptr;
     FramegrabberDetail::CaptureCopyPlan plan{};
-    std::size_t anomalies = 0;
+    FramegrabberDetail::FrameAnomalies anomalies;
 };
 
 Built build(const FramegrabberDetail::CaptureFrameDescriptor& descriptor,
@@ -72,7 +73,7 @@ Built build(const FramegrabberDetail::CaptureFrameDescriptor& descriptor,
     result.copyAttempts = gate.copyAttempts;
     result.originalDestination = gate.lastDestination;
     result.plan = gate.lastPlan;
-    result.anomalies = gate.anomalies.count + gate.anomalies.overflow;
+    result.anomalies = gate.anomalies;
     if (result.outcome == BuildOutcome::Built)
     {
         auto published = builder.publish();
@@ -165,6 +166,7 @@ void canonicalNormalSources()
     const std::vector<std::uint8_t> padded{1, 2, 0xAB, 0xCD, 3, 4, 0xEF, 0x01};
     const auto copied = build(mono, padded);
     assert(copied.outcome == BuildOutcome::Built && copied.copyAttempts == 1 && copied.frame);
+    assert(copied.anomalies.total() == 0U);
     const auto& source = sourceOf(*copied.frame);
     assert(vendorIs(source.payload.layout, FG_GRAY) && standardIs(source.payload.layout, 0x01080001U));
     assert(source.payload.layout.parts[0].source.reportedWidth == 2U);
@@ -246,6 +248,9 @@ void canonicalNormalSources()
     raw.pixelFormat = Format::Raw;
     const auto opaque = build(raw, {9U, 8U, 7U, 6U});
     assert(opaque.frame && !opaque.frame->hasImage() && opaque.copyAttempts == 1);
+    assert(opaque.anomalies.total() == 1U
+        && opaque.anomalies.countOf(Anomaly::UnknownFormatRaw) == 1U
+        && opaque.anomalies.countOf(Anomaly::UnknownFormatMapped) == 0U);
     const auto& rawOnly = sourceOf(*opaque.frame).payload;
     assert(vendorIs(rawOnly.layout, FG_RAW) && !rawOnly.layout.standardLayoutFormat);
     assert(rawOnly.layout.parts[0].kind == GraphicsSampleStorageKind::Opaque);
@@ -356,6 +361,8 @@ int main(int argc, char** argv)
         assert(built.outcome == BuildOutcome::Built && !built.frame->hasImage());
         const auto& bytes = built.frame->firstSourceComponent()->payload.partBytes[0];
         assert(bytes.size() == 4U && bytes[3] == 4U);
+        assert(built.anomalies.total() == 1U
+            && built.anomalies.countOf(Anomaly::InvalidGeometryRaw) == 1U);
     }
 
     {
@@ -367,6 +374,9 @@ int main(int argc, char** argv)
         assert(built.outcome == BuildOutcome::Built && !built.frame->hasImage());
         const auto& original = built.frame->firstSourceComponent()->payload;
         assert(original.layout.format && original.layout.format->code == 0x7FFFU && !original.layout.standardLayoutFormat);
+        assert(built.anomalies.total() == 1U
+            && built.anomalies.countOf(Anomaly::UnknownFormatRaw) == 1U
+            && built.anomalies.countOf(Anomaly::UnknownFormatMapped) == 0U);
     }
 
     {
@@ -386,6 +396,8 @@ int main(int argc, char** argv)
         const GraphicsImage& image = built.frame->firstImage()->payload;
         assert(image.width == 2);
         assert(image.pixelFormat == GraphicsImagePixelFormat::YCbCr422_8);
+        assert(built.anomalies.total() == 1U
+            && built.anomalies.countOf(Anomaly::OddWidthTrimmed) == 1U);
     }
 
     {
@@ -405,6 +417,8 @@ int main(int argc, char** argv)
         assert(built.plan.sourceStride == 4U && built.plan.destinationStride == 4U && built.plan.rows == 1U);
         const GraphicsImage& image = built.frame->firstImage()->payload;
         assert(image.stride == 4 && image.pixels.size() == 8U);
+        assert(built.anomalies.total() == 1U
+            && built.anomalies.countOf(Anomaly::StridePadded) == 1U);
         assert(image.data()[0] == 1U && image.data()[1] == 2U && image.data()[2] == 0U && image.data()[3] == 0U);
         assert(image.data()[4] == 3U && image.data()[5] == 4U && image.data()[6] == 0U);
     }
