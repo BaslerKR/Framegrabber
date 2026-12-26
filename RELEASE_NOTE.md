@@ -1,6 +1,6 @@
 ## Unreleased
 
-- Offer every loadable applet instead of stopping at 64. The catalog ends at the SDK applet iterator's count and every entry becomes an option (a unique name, else its exact path), so an applet beyond the 64th loads when its value is given explicitly. The host's argument-required prompt still lists at most 64 options.
+- Offer every loadable applet instead of stopping at 64. The catalog ends at the SDK applet iterator's count and every entry becomes an option the catalog lookup resolves back to it (its name when that name is unambiguous case-insensitively, else its exact path, so a name another applet also answers to by case, file or stem is never offered), so an applet beyond the 64th loads when its value is given explicitly. The host's argument-required prompt still lists at most 64 options.
 
 - Fill the capture facts of copied and fixed-buffer frames through one shared path, so both carry the same time, camera, image tag and sequence metadata.
 

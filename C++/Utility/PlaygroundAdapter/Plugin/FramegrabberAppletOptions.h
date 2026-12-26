@@ -5,14 +5,19 @@
  * @brief The applet choices the plugin offers for one board's catalog.
  *
  * The catalog itself ends at the SDK applet iterator's count (see
- * `FramegrabberSystem::getLoadableApplets`), so this list has no count limit of its own:
- * every catalog entry contributes one option, a unique applet name or else its exact path.
+ * `FramegrabberSystem::getLoadableApplets`), so this list has no count limit of its own.
+ * Every choice must also resolve back to its applet through the catalog lookup in
+ * `FramegrabberAppletCatalog.h`, which matches case-insensitively on path, name, file and
+ * file stem: a name is offered only when it resolves to exactly this applet, and every
+ * other applet is offered by its exact path.
  */
 
+#include "FramegrabberAppletCatalog.h"
 #include "FramegrabberSystem.h"
 
-#include <map>
+#include <filesystem>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -20,19 +25,54 @@ namespace FramegrabberAppletOptions
 {
 
 /**
- * @brief Maps every catalog entry to the option that loads it, in catalog order.
+ * @brief Maps every catalog entry to the option that resolves to it, in catalog order.
  *
- * A name offered by exactly one entry is used as-is; a duplicated name falls back to the
- * exact catalog path so every option still loads a distinct applet. Entries without a name
- * use their path, else their file. Empty results and exact duplicates are dropped.
+ * An alias index over the lowercased path, name, file and file stem of every entry records
+ * the one path each alias resolves to (several aliases of one entry count once). An entry
+ * offers its name when that name's alias is unambiguous, else its exact path; entries
+ * without a path cannot be loaded by a catalog reference and are skipped, as are empty and
+ * exactly duplicated options. Building the index is linear in the catalog size.
  */
 [[nodiscard]] inline std::vector<std::string> appletOptions(
     const std::vector<FramegrabberSystem::AppletInfo>& catalog)
 {
-    std::map<std::string, std::size_t> nameCounts;
+    struct AliasOwner
+    {
+        std::string path;
+        bool ambiguous = false;
+    };
+    std::unordered_map<std::string, AliasOwner> aliasOwners;
+    aliasOwners.reserve(catalog.size() * 2U);
     for (const auto& applet : catalog)
     {
-        if (!applet.name.empty()) ++nameCounts[applet.name];
+        const std::filesystem::path file(applet.file);
+        const std::string aliases[] = {
+            FramegrabberDetail::lowercaseCatalogText(applet.path),
+            FramegrabberDetail::lowercaseCatalogText(applet.name),
+            FramegrabberDetail::lowercaseCatalogText(file.string()),
+            FramegrabberDetail::lowercaseCatalogText(file.stem().string()),
+        };
+        std::vector<std::string> distinctAliases;
+        for (const std::string& alias : aliases)
+        {
+            if (alias.empty()) continue;
+            bool seen = false;
+            for (const std::string& distinct : distinctAliases)
+            {
+                if (distinct == alias)
+                {
+                    seen = true;
+                    break;
+                }
+            }
+            if (!seen) distinctAliases.push_back(alias);
+        }
+        for (const std::string& alias : distinctAliases)
+        {
+            const auto inserted = aliasOwners.try_emplace(alias, AliasOwner{applet.path, false});
+            if (!inserted.second && inserted.first->second.path != applet.path)
+                inserted.first->second.ambiguous = true;
+        }
     }
 
     std::vector<std::string> options;
@@ -41,12 +81,15 @@ namespace FramegrabberAppletOptions
     offered.reserve(catalog.size());
     for (const auto& applet : catalog)
     {
-        std::string option;
-        if (!applet.name.empty() && nameCounts[applet.name] == 1U)
-            option = applet.name;
-        else
-            option = applet.path.empty() ? applet.file : applet.path;
-        if (!option.empty() && offered.insert(option).second)
+        if (applet.path.empty()) continue;
+        std::string option = applet.path;
+        if (!applet.name.empty())
+        {
+            const auto owner = aliasOwners.find(FramegrabberDetail::lowercaseCatalogText(applet.name));
+            if (owner != aliasOwners.end() && !owner->second.ambiguous)
+                option = applet.name;
+        }
+        if (offered.insert(option).second)
             options.push_back(std::move(option));
     }
     return options;

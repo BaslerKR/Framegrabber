@@ -6,6 +6,7 @@
 #include "FramegrabberRuntimeDiagnostics.h"
 
 #include "FramegrabberAcquisitionState.h"
+#include "FramegrabberAppletCatalog.h"
 #include "FramegrabberCameraGeometry.h"
 #include "FramegrabberConfigLoad.h"
 #include "FramegrabberImageLayout.h"
@@ -1567,29 +1568,9 @@ std::string Framegrabber::resolveAppletReference(const std::string& reference) c
 
 std::string Framegrabber::findCatalogApplet(const std::string& reference) const
 {
-    if (reference.empty())
-    {
-        return {};
-    }
-    const std::string normalized = lowercase(reference);
-    std::vector<std::string> matches;
     std::lock_guard<std::mutex> lock(_stateMutex);
-    for (const AppletInfo& applet : _appletCatalog)
-    {
-        const std::filesystem::path file(applet.file);
-        if (lowercase(applet.path) == normalized
-            || lowercase(applet.name) == normalized
-            || lowercase(file.string()) == normalized
-            || lowercase(file.stem().string()) == normalized)
-        {
-            if (std::find(matches.begin(), matches.end(), applet.path) == matches.end())
-            {
-                matches.push_back(applet.path);
-            }
-        }
-    }
     // Duplicate names must be loaded by full path, as documented for Fg_Init.
-    return matches.size() == 1 ? matches.front() : std::string{};
+    return FramegrabberDetail::resolveAppletFromCatalog(_appletCatalog, reference);
 }
 
 std::uint64_t Framegrabber::connectionGeneration() const
