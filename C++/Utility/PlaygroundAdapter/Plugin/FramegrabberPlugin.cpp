@@ -5,6 +5,7 @@
 #include <Playground/DevicePlugin.h>
 
 #include "Framegrabber.h"
+#include "FramegrabberAppletOptions.h"
 #include "FramegrabberCaptureTransaction.h"
 #include "FramegrabberCameraXml.h"
 #include "FramegrabberGraphicsFrameAdapter.h"
@@ -316,28 +317,10 @@ void applyNumericLimits(playground::ParameterState& state, const CoreLimits& lim
     return std::nullopt;
 }
 
-/** The bounded enum options the installed catalog offers: a unique name, else the exact path. */
+/** Every enum option the installed catalog offers: a unique name, else the exact path. */
 [[nodiscard]] std::vector<std::string> appletOptions(const Framegrabber& grabber)
 {
-    std::vector<std::string> options;
-    const auto catalog = grabber.appletCatalog();
-    std::map<std::string, int> nameCounts;
-    for (const auto& applet : catalog)
-    {
-        if (!applet.name.empty()) ++nameCounts[applet.name];
-    }
-    for (const auto& applet : catalog)
-    {
-        if (options.size() >= 64) break;
-        std::string option;
-        if (!applet.name.empty() && nameCounts[applet.name] == 1)
-            option = applet.name;
-        else
-            option = applet.path.empty() ? applet.file : applet.path;
-        if (!option.empty() && std::find(options.begin(), options.end(), option) == options.end())
-            options.push_back(option);
-    }
-    return options;
+    return FramegrabberAppletOptions::appletOptions(grabber.appletCatalog());
 }
 
 [[nodiscard]] std::string argumentText(playground::ActionCall& call, const std::string& name)

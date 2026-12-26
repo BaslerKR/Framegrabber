@@ -301,6 +301,14 @@ int main()
         desc.fgFormat = 16;
         desc.pixelFormat = Framegrabber::PixelFormat::Mono16;
         desc.frameSeq = 42U;
+        desc.captureFacts.frameId = 555U;
+        desc.captureFacts.timestampTicks = 4242U;
+        desc.captureFacts.timestampFrequency = 2000U;
+        desc.captureFacts.imageTag = 11U;
+        desc.camera.vendor = "Vendor";
+        desc.camera.model = "Model";
+        desc.camera.serialNumber = "S1";
+        desc.camera.exposureTimeUs = 125.25;
 
         std::string reason;
         const auto outcome = buildFixedFrame(builder, desc, reserved, 16U, 6U, nullptr, &reason);
@@ -313,6 +321,22 @@ int main()
         assert(image.pixels.data() == reserved); // Zero-copy: exact buffer pointer.
         assert(image.pixels[0] == 0x11U && image.pixels[5] == 0x04U);
         assert(image.pixels[6] == 0x00U && image.pixels[7] == 0x00U); // Short-payload tail cleared!
+        // The fixed path fills the same image fields and capture metadata as the copied path.
+        assert(image.bitsPerPixel == 12 && image.sourceFormat == 16 && image.frameSequence == 42U);
+        const auto& capture = published.value().firstImage()->descriptor.capture;
+        assert(capture.time.ticks == 4242U && capture.time.ticksPerSecond == 2000U);
+        assert(capture.time.clock == GraphicsClock::Device);
+        assert(capture.camera.vendor == "Vendor" && capture.camera.model == "Model");
+        assert(capture.camera.serialNumber == "S1");
+        const auto* const fixedExposure = capture.attributes.find(GraphicsAttributeName::ExposureTime);
+        assert(fixedExposure != nullptr && fixedExposure->real == 125.25 && fixedExposure->unit == "us");
+        assert(published.value().metadata().frameId == "555");
+        assert(published.value().metadata().frameIndex == std::uint64_t{555});
+        const auto* const fixedTag = published.value().metadata().attributes.find("framegrabber.imageTag");
+        assert(fixedTag != nullptr && fixedTag->integer == 11);
+        const auto* const fixedSequence =
+            published.value().metadata().attributes.find("framegrabber.captureSequence");
+        assert(fixedSequence != nullptr && fixedSequence->integer == 42);
 
         // Samples of 10 bits stay in the buffer as well; bytes that the board did not write are cleared.
         class FixedTestSource final : public GraphicsFrameContextSource

@@ -1,5 +1,9 @@
 ## Unreleased
 
+- Offer every loadable applet instead of stopping at 64. The catalog ends at the SDK applet iterator's count and every entry becomes an option (a unique name, else its exact path), so an applet beyond the 64th loads when its value is given explicitly. The host's argument-required prompt still lists at most 64 options.
+
+- Fill the capture facts of copied and fixed-buffer frames through one shared path, so both carry the same time, camera, image tag and sequence metadata.
+
 - Let the frame grabber write images straight into Playground's frame memory, so an image that needs no conversion is not copied any more. The frames arrive in order, and a buffer is not written again while its frame is in use.
 
 - Give each frame the number of the frame grabber instead of a number counted by Playground.

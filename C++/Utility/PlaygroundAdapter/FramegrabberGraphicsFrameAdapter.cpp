@@ -154,6 +154,54 @@ void noteAnomaly(
     return height == 0U
         || strideBytes <= (std::numeric_limits<std::size_t>::max)() / height;
 }
+
+/**
+ * @brief Writes the image fields, capture facts and frame metadata of one DMA frame.
+ *
+ * The copied and the fixed-buffer path share this fill so both carry the same facts. It only
+ * writes the builder's image and metadata; image and buffer ownership stays with the caller.
+ */
+void fillCaptureMetadata(
+    GraphicsFrameBuilder::Image& image,
+    GraphicsFrameBuilder& builder,
+    const FramegrabberDetail::CaptureFrameDescriptor& descriptor)
+{
+    image->bitsPerPixel = descriptor.bitsPerPixel;
+    image->sourceFormat = descriptor.fgFormat;
+    image->frameSequence = descriptor.frameSeq;
+
+    GraphicsCaptureInfo& capture = image.capture();
+    if (descriptor.captureFacts.timestampTicks)
+    {
+        capture.time.ticks = *descriptor.captureFacts.timestampTicks;
+        capture.time.clock = GraphicsClock::Device;
+    }
+    if (descriptor.captureFacts.timestampFrequency)
+    {
+        capture.time.ticksPerSecond = *descriptor.captureFacts.timestampFrequency;
+    }
+    capture.camera.vendor = descriptor.camera.vendor;
+    capture.camera.model = descriptor.camera.model;
+    capture.camera.serialNumber = descriptor.camera.serialNumber;
+    if (descriptor.camera.exposureTimeUs)
+    {
+        capture.attributes.setReal(GraphicsAttributeName::ExposureTime, *descriptor.camera.exposureTimeUs, "us");
+    }
+
+    GraphicsFrameMetadata& metadata = builder.metadata();
+    if (descriptor.captureFacts.frameId)
+    {
+        metadata.frameId = std::to_string(*descriptor.captureFacts.frameId);
+        metadata.frameIndex = *descriptor.captureFacts.frameId;
+    }
+    if (descriptor.captureFacts.imageTag)
+    {
+        metadata.attributes.setInteger(
+            "framegrabber.imageTag", static_cast<std::int64_t>(*descriptor.captureFacts.imageTag));
+    }
+    metadata.attributes.setInteger(
+        "framegrabber.captureSequence", static_cast<std::int64_t>(descriptor.frameSeq));
+}
 } // namespace
 
 namespace FramegrabberGraphicsFrameAdapter
@@ -246,9 +294,6 @@ FrameBuildOutcome buildFrame(
     }
 
     auto image = builder.addImage("image", fit->width, fit->height, fit->format, "Image");
-    image->bitsPerPixel = descriptor.bitsPerPixel;
-    image->sourceFormat = descriptor.fgFormat;
-    image->frameSequence = descriptor.frameSeq;
 
     std::uint8_t* const destination = image.data();
     if (!destination) return FrameBuildOutcome::StorageRefused;
@@ -260,37 +305,7 @@ FrameBuildOutcome buildFrame(
     plan.sourceStride = fit->sourceStride;
     if (!copyGate.copyAndVerify(destination, plan)) return FrameBuildOutcome::CopyDropped;
 
-    GraphicsCaptureInfo& capture = image.capture();
-    if (descriptor.captureFacts.timestampTicks)
-    {
-        capture.time.ticks = *descriptor.captureFacts.timestampTicks;
-        capture.time.clock = GraphicsClock::Device;
-    }
-    if (descriptor.captureFacts.timestampFrequency)
-    {
-        capture.time.ticksPerSecond = *descriptor.captureFacts.timestampFrequency;
-    }
-    capture.camera.vendor = descriptor.camera.vendor;
-    capture.camera.model = descriptor.camera.model;
-    capture.camera.serialNumber = descriptor.camera.serialNumber;
-    if (descriptor.camera.exposureTimeUs)
-    {
-        capture.attributes.setReal(GraphicsAttributeName::ExposureTime, *descriptor.camera.exposureTimeUs, "us");
-    }
-
-    GraphicsFrameMetadata& metadata = builder.metadata();
-    if (descriptor.captureFacts.frameId)
-    {
-        metadata.frameId = std::to_string(*descriptor.captureFacts.frameId);
-        metadata.frameIndex = *descriptor.captureFacts.frameId;
-    }
-    if (descriptor.captureFacts.imageTag)
-    {
-        metadata.attributes.setInteger(
-            "framegrabber.imageTag", static_cast<std::int64_t>(*descriptor.captureFacts.imageTag));
-    }
-    metadata.attributes.setInteger(
-        "framegrabber.captureSequence", static_cast<std::int64_t>(descriptor.frameSeq));
+    fillCaptureMetadata(image, builder, descriptor);
 
     return FrameBuildOutcome::Built;
 }
@@ -385,41 +400,7 @@ FrameBuildOutcome buildFixedFrame(
     }
 
     auto& image = *imageHandle;
-    image->bitsPerPixel = descriptor.bitsPerPixel;
-    image->sourceFormat = descriptor.fgFormat;
-    image->frameSequence = descriptor.frameSeq;
-
-    GraphicsCaptureInfo& capture = image.capture();
-    if (descriptor.captureFacts.timestampTicks)
-    {
-        capture.time.ticks = *descriptor.captureFacts.timestampTicks;
-        capture.time.clock = GraphicsClock::Device;
-    }
-    if (descriptor.captureFacts.timestampFrequency)
-    {
-        capture.time.ticksPerSecond = *descriptor.captureFacts.timestampFrequency;
-    }
-    capture.camera.vendor = descriptor.camera.vendor;
-    capture.camera.model = descriptor.camera.model;
-    capture.camera.serialNumber = descriptor.camera.serialNumber;
-    if (descriptor.camera.exposureTimeUs)
-    {
-        capture.attributes.setReal(GraphicsAttributeName::ExposureTime, *descriptor.camera.exposureTimeUs, "us");
-    }
-
-    GraphicsFrameMetadata& metadata = builder.metadata();
-    if (descriptor.captureFacts.frameId)
-    {
-        metadata.frameId = std::to_string(*descriptor.captureFacts.frameId);
-        metadata.frameIndex = *descriptor.captureFacts.frameId;
-    }
-    if (descriptor.captureFacts.imageTag)
-    {
-        metadata.attributes.setInteger(
-            "framegrabber.imageTag", static_cast<std::int64_t>(*descriptor.captureFacts.imageTag));
-    }
-    metadata.attributes.setInteger(
-        "framegrabber.captureSequence", static_cast<std::int64_t>(descriptor.frameSeq));
+    fillCaptureMetadata(image, builder, descriptor);
 
     return FrameBuildOutcome::Built;
 }

@@ -161,6 +161,7 @@ if(FRAMEGRABBER_BUILD_PLAYGROUND_PLUGIN)
     add_library(FramegrabberGraphicsAdapter STATIC
         Utility/PlaygroundAdapter/FramegrabberGraphicsFrameAdapter.h
         Utility/PlaygroundAdapter/FramegrabberGraphicsFrameAdapter.cpp
+        Utility/PlaygroundAdapter/Plugin/FramegrabberAppletOptions.h
         Utility/PlaygroundAdapter/Plugin/FramegrabberCameraXml.h
         Utility/PlaygroundAdapter/Plugin/FramegrabberCameraXml.cpp
     )
@@ -215,6 +216,17 @@ if(FRAMEGRABBER_BUILD_PLAYGROUND_PLUGIN)
             NAME framegrabber_graphics_image_adapter_test
             COMMAND framegrabber_graphics_image_adapter_test
         )
+        add_executable(framegrabber_applet_options_test
+            Utility/PlaygroundAdapter/Tests/AppletOptionsTest.cpp
+        )
+        target_link_libraries(framegrabber_applet_options_test
+            PRIVATE
+                FramegrabberGraphicsAdapter
+        )
+        add_test(
+            NAME framegrabber_applet_options_test
+            COMMAND framegrabber_applet_options_test
+        )
         add_executable(framegrabber_camera_xml_test
             Utility/PlaygroundAdapter/Tests/CameraXmlTest.cpp
         )
@@ -263,6 +275,7 @@ if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.25)
             framegrabber_config_load_test
             framegrabber_connection_watch_test
             framegrabber_graphics_image_adapter_test
+            framegrabber_applet_options_test
             framegrabber_camera_xml_test
             FramegrabberHardwareSmokeTest
             FramegrabberFixedBufferHardwareTest)
@@ -280,7 +293,7 @@ if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.25)
 endif()
 
 # Keep contract assertions active in Release validation.
-foreach(module_test IN ITEMS framegrabber_graphics_image_adapter_test framegrabber_camera_xml_test)
+foreach(module_test IN ITEMS framegrabber_graphics_image_adapter_test framegrabber_applet_options_test framegrabber_camera_xml_test)
     if(TARGET ${module_test})
         target_compile_options(${module_test} PRIVATE
             $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG>
